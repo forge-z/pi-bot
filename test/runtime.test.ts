@@ -8,9 +8,11 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxProvider,
   fauxAssistantMessage,
+  fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import type { Registry } from "@earendil-works/pi-durable";
+import { bindChannelChat } from "../src/channel.js";
 import { Runtime, assistantClock } from "../src/runtime.js";
 import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
@@ -31,6 +33,80 @@ async function wait(app: Runtime, id: string) {
   await (await app.conversation(id)).waitForIdle(context);
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
+
+test("tasks_list returns only the calling conversation's schedules in creation order", async () => {
+  const dir = await temp();
+  const { models, faux } = model([]);
+  const app = await Runtime.open({ dir, gateway, models });
+  const createSchedules = async (id: string, jid: string, titles: string[]) => {
+    bindChannelChat(app.store, "whatsapp", jid, id);
+    faux.setResponses([
+      ...titles.map((title) =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall("tasks_create", {
+              title,
+              prompt: `Send the ${title} reminder`,
+              kind: "cron",
+              schedule: "0 8 * * *",
+              timezone: "UTC",
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+      ),
+      fauxAssistantMessage("Schedules saved."),
+    ]);
+    await app.submit(id, "create", "Schedule my reminders", "whatsapp", jid);
+    await wait(app, id);
+  };
+  const listSchedules = async (id: string, jid: string, requestId: string) => {
+    let output: string | undefined;
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tasks_list", {})], {
+        stopReason: "toolUse",
+      }),
+      ({ messages }) => {
+        const result = messages.findLast(
+          (message) => message.role === "toolResult",
+        );
+        const content = result?.content[0];
+        if (!result?.isError && content?.type === "text") output = content.text;
+        return fauxAssistantMessage("Schedules listed.");
+      },
+    ]);
+    await app.submit(id, requestId, "List my schedules", "whatsapp", jid);
+    await wait(app, id);
+    assert.ok(output, "tasks_list must return JSON to the model");
+    return JSON.parse(output);
+  };
+  try {
+    const first = await app.create();
+    const firstChat = "15551234567@s.whatsapp.net";
+    await createSchedules(first, firstChat, ["Zebra", "Almanac"]);
+    const firstTasks = app.tasks.list();
+    assert.deepEqual(
+      firstTasks.map((task) => task.title),
+      ["Zebra", "Almanac"],
+    );
+    assert.deepEqual(
+      await listSchedules(first, firstChat, "list-alone"),
+      firstTasks,
+    );
+
+    const second = await app.create();
+    const secondChat = "15551234568@s.whatsapp.net";
+    await createSchedules(second, secondChat, ["Weather"]);
+    const secondTask = app.tasks.list().at(-1);
+    assert.equal(secondTask?.destinationChat, secondChat);
+    const firstList = await listSchedules(first, firstChat, "list-shared");
+    const secondList = await listSchedules(second, secondChat, "list-shared");
+    assert.deepEqual([firstList, secondList], [firstTasks, [secondTask]]);
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("the conversation uses the saved fallback for a rate limit, then prefers the primary again", async () => {
   const dir = await temp();
