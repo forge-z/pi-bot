@@ -168,9 +168,137 @@ function clip(value: string) {
     .slice(0, 160);
 }
 
-function writePreview(task: Task, input: Record<string, unknown>) {
+/**
+ * Write operations one approved job may perform. `writes` stays the master switch;
+ * `allow` narrows it, and the safe default is push only.
+ *
+ * Who enforces what, and only that:
+ * - This file: the card states the grant, the stored approval carries it, the
+ *   payload (`request.json` on the machine) carries it, and the job prompt is
+ *   built from it. An incoherent grant is refused before any card exists.
+ * - `scripts/instabox/run-job.sh`, once installed on the machine: the runner opens
+ *   a pull request only when `allow.pr` is true. It still pushes the job branch
+ *   whenever the job commits, which is why push cannot be withheld.
+ * - Nothing here: the agent runs with the machine's GitHub credentials, so a push,
+ *   pull request or comment made by the agent itself is stopped only by the prompt
+ *   below. Executor sees one `machines.exec` call and knows no scopes.
+ */
+export interface WriteScopes {
+  push: boolean;
+  pr: boolean;
+  comment: boolean;
+}
+
+const SCOPE_NAMES = ["push", "pr", "comment"] as const;
+const SCOPE_CARD: Record<keyof WriteScopes, string> = {
+  push: "push do branch",
+  pr: "abrir pull request",
+  comment: "comentar no GitHub",
+};
+const SCOPE_PROMPT: Record<keyof WriteScopes, string> = {
+  push: "push the job branch",
+  pr: "open a pull request",
+  comment: "post comments on GitHub",
+};
+const PUSH_ALWAYS =
+  "the runner pushes the job branch whenever the job commits, so";
+
+const allowParameter = Type.Object(
+  {
+    push: Type.Optional(Type.Boolean()),
+    pr: Type.Optional(Type.Boolean()),
+    comment: Type.Optional(Type.Boolean()),
+  },
+  {
+    description:
+      "Write operations this job may perform; requires writes=true. writes=true alone grants push only. Set pr=true only when the user asked for a pull request, comment=true only when the user asked for a comment. push cannot be false.",
+  },
+);
+
+/** The granted scopes, undefined for a read-only call, or the reason to refuse. */
+export function writeScopes(
+  writes: unknown,
+  allow: unknown,
+): { scopes?: WriteScopes; error?: string } {
+  if (allow === undefined)
+    return writes === true
+      ? { scopes: { push: true, pr: false, comment: false } }
+      : {};
+  if (writes !== true)
+    return {
+      error:
+        "allow requires writes=true: a read-only task has no write operations to grant.",
+    };
+  if (!isRecord(allow))
+    return { error: 'allow must be an object such as { "pr": true }.' };
+  for (const [key, value] of Object.entries(allow)) {
+    if (!(SCOPE_NAMES as readonly string[]).includes(key))
+      return {
+        error: `Unknown write scope ${JSON.stringify(key)} in allow. Known scopes: ${SCOPE_NAMES.join(", ")}.`,
+      };
+    if (typeof value !== "boolean")
+      return { error: `allow.${key} must be true or false.` };
+  }
+  const scopes = {
+    push: allow.push !== false,
+    pr: allow.pr === true,
+    comment: allow.comment === true,
+  };
+  if (!scopes.push) {
+    if (scopes.pr)
+      return {
+        error:
+          "allow.pr requires allow.push: a pull request is opened from the pushed job branch.",
+      };
+    if (scopes.comment)
+      return {
+        error: `allow.comment requires allow.push: ${PUSH_ALWAYS} a grant without push would not describe what runs.`,
+      };
+    return {
+      error: `allow.push=false is refused: ${PUSH_ALWAYS} writes=true always includes push.`,
+    };
+  }
+  return { scopes };
+}
+
+const granted = (scopes: WriteScopes) =>
+  SCOPE_NAMES.filter((name) => scopes[name]);
+
+/** The one card line the owner reads: exactly the operations granted. */
+function scopeCardLine(scopes: WriteScopes) {
+  return `permite somente: ${granted(scopes)
+    .map((name) => SCOPE_CARD[name])
+    .join(", ")}`;
+}
+
+/**
+ * The job's copy of the grant, appended last so it overrides the request above.
+ * For the agent's own git and gh calls this text is the only control.
+ */
+function scopePrompt(scopes: WriteScopes) {
+  const withheld = SCOPE_NAMES.filter((name) => !scopes[name]);
+  return [
+    `Write access for this job, and nothing more: ${granted(scopes)
+      .map((name) => SCOPE_PROMPT[name])
+      .join(", ")}.`,
+    ...(withheld.length
+      ? [
+          `Forbidden, even if asked above: ${withheld
+            .map((name) => SCOPE_PROMPT[name])
+            .join(", ")}.`,
+        ]
+      : []),
+    "Every other write is forbidden too: merging, closing, labeling, releases, tags, and pushes to any other branch.",
+  ].join("\n");
+}
+
+function writePreview(
+  task: Task,
+  input: Record<string, unknown>,
+  scopes: WriteScopes,
+) {
   const goal = task.goal ?? "";
-  const lines = ["Code task with write access"];
+  const lines = ["Code task with write access", scopeCardLine(scopes)];
   for (const [key, value] of Object.entries(input)) {
     if (key === goal || key === "writes") continue;
     if (typeof value !== "string" || !value.trim()) continue;
@@ -300,6 +428,7 @@ async function dispatchJob(
   writes: boolean,
   signal?: AbortSignal,
   roleInstructions?: string,
+  scopes?: WriteScopes,
 ): Promise<DispatchText> {
   const prefix = taskId ? durableTaskJobPrefix(taskId) : "";
   const json = (body: unknown, rejected?: true): DispatchText => ({
@@ -324,6 +453,16 @@ async function dispatchJob(
         typeof prompt === "string"
           ? `${prompt}\n\n${roleInstructions}`
           : roleInstructions,
+    };
+  }
+  if (scopes) {
+    const field = task.goal ?? "prompt";
+    const prompt = input[field];
+    const block = scopePrompt(scopes);
+    input = {
+      ...input,
+      allow: scopes,
+      [field]: typeof prompt === "string" ? `${prompt}\n\n${block}` : block,
     };
   }
   let execArgs = prepareExec(task, env, jobId, goal, input, writes);
@@ -495,20 +634,23 @@ export function createSandboxCodeTaskTool(
     .filter(([, role]) => !role.readOnly)
     .map(([name]) => JSON.stringify(name))
     .join(", ");
-  const parameters = roles
-    ? {
-        ...task.parameters,
-        properties: {
-          ...("properties" in task.parameters &&
-          isRecord(task.parameters.properties)
-            ? task.parameters.properties
-            : {}),
-          role: Type.String({
-            description: `Configured write roles: ${writeRoles || "(none)"}. Requires writes=true.`,
-          }),
-        },
-      }
-    : task.parameters;
+  const parameters = {
+    ...task.parameters,
+    properties: {
+      ...("properties" in task.parameters &&
+      isRecord(task.parameters.properties)
+        ? task.parameters.properties
+        : {}),
+      allow: allowParameter,
+      ...(roles
+        ? {
+            role: Type.String({
+              description: `Configured write roles: ${writeRoles || "(none)"}. Requires writes=true.`,
+            }),
+          }
+        : {}),
+    },
+  };
   const instabox = isInstabox(task);
   const patterns = allowPatterns(task.allow, env);
   const executor = (env.ASYNC_JOB_EXECUTOR ?? "").trim() || "executor";
@@ -520,7 +662,10 @@ export function createSandboxCodeTaskTool(
     const input = isRecord(spec.input) ? spec.input : undefined;
     const taskId = typeof spec.taskId === "string" ? spec.taskId : undefined;
     const call = (app.options.gateway as { callDirect?: Call }).callDirect;
-    if (!conversationId || input?.writes !== true || !call)
+    // The grant comes from the approved card's stored input. A card stored before
+    // scopes existed has no `allow`, so it runs with push only.
+    const { scopes } = writeScopes(input?.writes, input?.allow);
+    if (!conversationId || input?.writes !== true || !scopes || !call)
       return {
         state: "failed",
         text: `${taskId ? durableTaskJobPrefix(taskId) : ""}The write task did not start.`,
@@ -539,6 +684,7 @@ export function createSandboxCodeTaskTool(
       typeof spec.roleInstructions === "string"
         ? spec.roleInstructions
         : undefined,
+      scopes,
     );
     return {
       state: outcome.isError || outcome.rejected ? "failed" : "done",
@@ -582,6 +728,10 @@ export function createSandboxCodeTaskTool(
           return refuse(`Sandbox code task role ${name} requires writes=true.`);
         roleInstructions = role.instructions;
       }
+      // Before the schema check, so a bad grant is refused with its reason.
+      const grant = writeScopes(input.writes, input.allow);
+      if (grant.error)
+        return asToolResult({ text: grant.error, isError: true });
       let valid = false;
       try {
         valid =
@@ -620,7 +770,7 @@ export function createSandboxCodeTaskTool(
       );
       const { conversationId, taskId } = destination;
       const prefix = taskId ? durableTaskJobPrefix(taskId) : "";
-      if (input.writes === true) {
+      if (input.writes === true && grant.scopes) {
         // A scheduled run cannot wait for a card, and nothing has been sent.
         if (app.scheduledTurn(conversationId))
           return {
@@ -633,14 +783,20 @@ export function createSandboxCodeTaskTool(
             isError: true,
           };
         const server = usesSandbox ? executor : task.server!;
+        // The card and the stored input carry the same resolved grant.
+        const scoped = { ...input, allow: grant.scopes };
         const requestId = app.mcpCalls?.noteDeferredApproval(
           conversationId,
           server,
           task.tool,
-          prefix + writePreview(task, input),
+          prefix + writePreview(task, input, grant.scopes),
           roleInstructions
-            ? { ...destination, input: taskInput, roleInstructions }
-            : { ...destination, input },
+            ? {
+                ...destination,
+                input: { ...taskInput, allow: grant.scopes },
+                roleInstructions,
+              }
+            : { ...destination, input: scoped },
         );
         if (!requestId)
           return reply({

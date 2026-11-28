@@ -144,6 +144,7 @@ test("run-job.sh grava RUNNING e DONE com os argumentos do node -e", async () =>
         prompt,
         branch: "agent/cj-argvfix1",
         writes: true,
+        allow: { push: true, pr: true, comment: false },
       }),
     );
     const result = await run(RUN, [jobId], box.env);
@@ -169,6 +170,49 @@ test("run-job.sh grava RUNNING e DONE com os argumentos do node -e", async () =>
     assert.doesNotMatch(result.stderr, /ERR_INVALID_ARG_TYPE|newPath/);
   } finally {
     await box.close();
+  }
+});
+
+test("run-job.sh pushes but opens no pull request without allow.pr", async () => {
+  for (const [jobId, allow] of [
+    ["cj-pushonly", { push: true, pr: false, comment: false }],
+    ["cj-noscopes", undefined],
+  ] as const) {
+    const box = await sandbox();
+    try {
+      await writeFile(
+        join(box.bin, "gh"),
+        GH.replace("exit 0", 'echo "$*" >> "$HOME/gh-calls.txt"\nexit 0'),
+        { mode: 0o755 },
+      );
+      const jobDir = join(box.home, "jobs", jobId);
+      await mkdir(jobDir, { recursive: true });
+      await writeFile(
+        join(jobDir, "request.json"),
+        JSON.stringify({
+          repo: "example/app",
+          agent: "pi",
+          prompt: "Adicione um teste. Não abra PR.",
+          branch: `agent/${jobId}`,
+          writes: true,
+          ...(allow ? { allow } : {}),
+        }),
+      );
+      const result = await run(RUN, [jobId], box.env);
+      assert.equal(result.code, 0, result.stderr);
+      const status = await readStatus(box.home, jobId);
+      assert.equal(status.state, "DONE");
+      assert.equal(status.result?.pr, undefined);
+      assert.equal(status.result?.branch, `agent/${jobId}`);
+      assert.equal(
+        (await readFile(join(box.home, "push-args.txt"), "utf8")).trim(),
+        `push -u origin agent/${jobId}`,
+      );
+      const gh = await readFile(join(box.home, "gh-calls.txt"), "utf8");
+      assert.doesNotMatch(gh, /^pr /m);
+    } finally {
+      await box.close();
+    }
   }
 });
 
