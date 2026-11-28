@@ -1,17 +1,11 @@
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  existsSync,
-  mkdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Runtime } from "./runtime.js";
 import { McpGateway } from "./mcp.js";
 import { LongCallHeartbeat } from "./heartbeat.js";
+import { healthWriter } from "./health-file.js";
 import { loadHarnessConfig, type HarnessConfig } from "./harness-config.js";
 import {
   memoryConsolidationModel,
@@ -107,6 +101,7 @@ function waitMessage(error: SetupRequiredError) {
  */
 async function modelsOrWait(dir: string) {
   let announced = "";
+  const writeHealth = healthWriter(dir);
   for (;;) {
     migrateVolume(dir);
     const stored = readStoredSetup(dir);
@@ -142,16 +137,7 @@ async function modelsOrWait(dir: string) {
       }
       // Waiting is the expected state, not a fault: keep the healthcheck green so the
       // platform does not restart the container that holds the terminal you need.
-      const path = join(dir, "health.json");
-      writeFileSync(
-        `${path}.tmp`,
-        JSON.stringify({
-          at: Date.now(),
-          waiting: setupNeedsLogin(error) ? "login" : "setup",
-        }),
-        { mode: 0o600 },
-      );
-      renameSync(`${path}.tmp`, path);
+      writeHealth({ waiting: setupNeedsLogin(error) ? "login" : "setup" });
       await new Promise((done) => setTimeout(done, 10_000));
     }
   }
@@ -254,6 +240,8 @@ export async function startWhatsApp(input: {
   // Same promise lock as Telegram's flush: a slow chunk must finish before
   // the next tick sends the following one.
   let running: Promise<void> | undefined;
+  // health.json, rewritten only when its content changes or every 30 s.
+  const writeHealth = healthWriter(input.dir);
   const flush = () => {
     if (!running) {
       running = (async () => {
@@ -283,18 +271,7 @@ export async function startWhatsApp(input: {
     }
     // Connected, waiting for a QR, or reconnecting after a drop. Keep health
     // green so Docker does not restart the process out of that wait.
-    if (wa.live) {
-      const path = join(input.dir, "health.json");
-      writeFileSync(
-        `${path}.tmp`,
-        JSON.stringify({
-          at: Date.now(),
-          jobs_poller: app.pendingJobs.health(),
-        }),
-        { mode: 0o600 },
-      );
-      renameSync(`${path}.tmp`, path);
-    }
+    if (wa.live) writeHealth({ jobs_poller: app.pendingJobs.health() });
     return running;
   };
   app.pendingJobs.start();
