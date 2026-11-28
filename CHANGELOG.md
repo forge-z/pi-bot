@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The native `weather` tool provides current conditions and up to 16 days of forecasts from Open-Meteo. It uses the free non-commercial API and can be turned off in the **Web search** setup menu.
 - `/goal` accepts natural-language requests as a deterministic fallback (no LLM at runtime), e.g. `acompanhe https://github.com/forge-z/pi-bot/pulls a cada 1 hora ate a PR #66 ser publicada.` — one PR, one interval, optional check cap; conflicting PR numbers or repositories are refused. The structured `/goal pr owner/repo#N <min> <max>` form is unchanged.
 - `/goal check <number>` reads one goal right now and answers in one line, without counting an attempt or changing its schedule.
+- An interrupted durable task can be retried from the chat: `reject` (`refaça: <motivo>`) now also accepts an `interrupted` task and queues it again with the reason recorded. The next run is the next attempt and writes the next artifact version; earlier files stay. `done` and `cancelled` are still refused with the same message.
 - `durable_task create` accepts an optional `maxTurns`, from 1 up to the configured `durable_tasks.max_turns`, which stays the ceiling. A task keeps it across retries and rejections; without it, the configured value applies as before.
 
 ### Security

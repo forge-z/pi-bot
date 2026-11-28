@@ -185,7 +185,10 @@ Use `accept` with the task `id` and current `artifactVersion` to mark the task
 version. A stale version or a repeated acceptance is refused. Use `reject`
 with the task `id` and a non-empty `reason` of up to 200 characters to queue
 the task for another run in 60 seconds. The task records the reason and keeps
-its attempt count and existing artifact. Tasks awaiting review stay in
+its attempt count and existing artifact. `reject` also accepts an `interrupted`
+task the same way, so the owner can retry it: the next run is the next attempt
+and its artifact the next version, and earlier files stay. `reject` refuses
+every other state, and `accept` takes only `ready_for_review`. Tasks awaiting review stay in
 `ready_for_review` across restarts and are skipped by the scheduler.
 
 Use `steer` with the task `id` and a non-empty `message` of up to 4000

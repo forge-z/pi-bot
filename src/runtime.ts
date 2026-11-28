@@ -984,7 +984,7 @@ export class Runtime {
             defineTool({
               name: "durable_task",
               description:
-                "Use create, list, or show for durable tasks in this conversation. A new task is stored but no work starts during the tool call. The scheduler runs the queued goal in a separate conversation. For a running task, use steer with a message to send it into that task's own conversation; it does not reach this conversation. For a task ready for review, use accept with its artifactVersion to mark it done, or reject with a reason to queue it again. The result is already formatted for the user: repeat it as plain text, without code fences and without markdown.",
+                "Use create, list, or show for durable tasks in this conversation. A new task is stored but no work starts during the tool call. The scheduler runs the queued goal in a separate conversation. For a running task, use steer with a message to send it into that task's own conversation; it does not reach this conversation. For a task ready for review, use accept with its artifactVersion to mark it done, or reject with a reason to queue it again. Reject with a reason also queues an interrupted task for another attempt. The result is already formatted for the user: repeat it as plain text, without code fences and without markdown.",
               parameters: Type.Object({
                 action: Type.Union([
                   Type.Literal("create"),

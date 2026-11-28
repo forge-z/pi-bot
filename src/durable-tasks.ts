@@ -55,7 +55,7 @@ type DurableTaskState = (typeof STATES)[number];
 const TRANSITIONS: Record<DurableTaskState, readonly DurableTaskState[]> = {
   queued: ["running", "interrupted"],
   running: ["done", "queued", "interrupted", "ready_for_review"],
-  interrupted: [],
+  interrupted: ["queued"],
   ready_for_review: ["done", "queued", "cancelled"],
   done: [],
   cancelled: [],
@@ -92,7 +92,7 @@ const SHOW_ARTIFACT_READ_BYTES = (SHOW_ARTIFACT_CHARS + 1) * 4;
  * artifacts/durable/<id> directory. Only done and cancelled tasks are finished.
  * queued, running and ready_for_review are live work, and interrupted is the
  * only evidence of a failure: none of them is ever pruned, and interrupted
- * stays until someone acts on it.
+ * stays until the owner rejects it, which queues it for another attempt.
  */
 export const DURABLE_TASK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNABLE_STATES = ["done", "cancelled"] as const;
@@ -685,14 +685,20 @@ export class DurableTasks {
     return task;
   }
 
+  /**
+   * The task a review decision applies to. Accept takes only ready_for_review;
+   * reject also takes interrupted, the owner's retry after a failure or a
+   * restart. Any other state is refused with the same text either way.
+   */
   private taskForReview(
     conversationId: string,
     id: string,
     artifactVersion?: number,
+    states: readonly DurableTaskState[] = ["ready_for_review"],
   ) {
     const task = this.get(conversationId, id);
     if (!task) throw new DurableTaskError("Durable task not found");
-    if (task.state !== "ready_for_review")
+    if (!states.includes(task.state))
       throw new DurableTaskError(
         `Durable task is ${task.state}. Review requires ready_for_review.`,
       );
@@ -712,16 +718,22 @@ export class DurableTasks {
     decision: { artifactVersion: number } | { reason: string },
   ) {
     const rejecting = "reason" in decision;
+    // Rejecting queues the task again: attempts is left as it is, so the next
+    // claim runs attempt attempts+1 and its artifact is the next version.
+    const states: readonly DurableTaskState[] = rejecting
+      ? ["ready_for_review", "interrupted"]
+      : ["ready_for_review"];
     const task = this.taskForReview(
       conversationId,
       id,
       rejecting ? undefined : decision.artifactVersion,
+      states,
     );
     const now = this.clock();
     const updated = this.store.get<DurableTask>(
       `UPDATE durable_tasks
        SET state=?, updatedAt=?, lastError=?, nextRun=COALESCE(?,nextRun)
-       WHERE conversationId=? AND id=? AND state='ready_for_review' AND artifactVersion=?
+       WHERE conversationId=? AND id=? AND state=? AND artifactVersion=?
        RETURNING *`,
       rejecting ? "queued" : "done",
       now,
@@ -729,10 +741,11 @@ export class DurableTasks {
       rejecting ? now + 60_000 : null,
       conversationId,
       id,
+      task.state,
       task.artifactVersion,
     );
     if (updated) return updated;
-    this.taskForReview(conversationId, id, task.artifactVersion);
+    this.taskForReview(conversationId, id, task.artifactVersion, states);
     throw new DurableTaskError("Durable task changed during review");
   }
 

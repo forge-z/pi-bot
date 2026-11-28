@@ -1296,6 +1296,104 @@ test("reject requires a bounded reason and queues the same task for a minute lat
   assert.deepEqual(get(), queued);
 });
 
+test("refaça on an interrupted task queues it again and the next run writes v2 while v1 stays intact", async (t) => {
+  const held = heldResponse();
+  const run = await executionFixture(t, [held.response]);
+  let app = run.app;
+  try {
+    const origin = await app.create();
+    const task = app.durableTasks.create(origin, "Survive the deploy");
+    await app.tasks.tick();
+    await waitFor(() => assert.equal(run.faux.state.callCount, 1));
+    await app.close();
+    held.release();
+    run.faux.setResponses([fauxAssistantMessage("Second result")]);
+    run.setTime(epoch + 5_000);
+    app = await Runtime.open(run.options);
+    const get = () => app.durableTasks.get(origin, task.id)!;
+    const interrupted = get();
+    assert.equal(interrupted.state, "interrupted");
+    assert.equal(interrupted.attempts, 1);
+    assert.equal(interrupted.artifactVersion, 1);
+    const dir = artifactDir(run.options.dir, task.id);
+    const firstPath = join(dir, "1.md");
+    assert.equal(interrupted.artifactPath, firstPath);
+    const firstContent = await readFile(firstPath, "utf8");
+
+    run.setTime(epoch + 6_000);
+    const short = task.id.slice(0, 8);
+    const rejected = await callDurableTask(app, origin, 1, {
+      action: "reject",
+      id: short,
+      reason: "Tente de novo",
+    });
+    assert.equal(rejected.isError, false, rejected.text);
+    assert.equal(
+      rejected.text,
+      `Tarefa ${short} de volta à fila; ela roda de novo em cerca de um minuto e o motivo fica registrado.`,
+    );
+    assert.deepEqual(
+      { ...get() },
+      {
+        ...interrupted,
+        state: "queued",
+        lastError: "rejected: Tente de novo",
+        updatedAt: epoch + 6_000,
+        nextRun: epoch + 66_000,
+      },
+    );
+
+    run.setTime(epoch + 66_000);
+    await app.tasks.tick();
+    await waitFor(() => assert.equal(get().state, "ready_for_review"));
+    assert.equal(get().attempts, interrupted.attempts + 1);
+    assert.equal(get().artifactVersion, 2);
+    assert.equal(get().artifactPath, join(dir, "2.md"));
+    assert.match(await readFile(join(dir, "2.md"), "utf8"), /Second result/);
+    assert.equal(await readFile(firstPath, "utf8"), firstContent);
+    assert.deepEqual((await readdir(dir)).sort(), ["1.md", "2.md"]);
+  } finally {
+    held.release();
+    await app.close();
+  }
+});
+
+test("refaça is still refused on done, cancelled, queued and running with the existing text", async (t) => {
+  const { app, origin, id, get } = await reviewFixture(t);
+  for (const state of ["done", "cancelled", "queued", "running"]) {
+    app.store.run("UPDATE durable_tasks SET state=? WHERE id=?", state, id);
+    const before = get();
+    const refused = await callDurableTask(app, origin, 1, {
+      action: "reject",
+      id: id.slice(0, 8),
+      reason: "Again",
+    });
+    assert.equal(refused.isError, true, refused.text);
+    assert.equal(
+      refused.text,
+      `Durable task is ${state}. Review requires ready_for_review.`,
+    );
+    assert.deepEqual(get(), before);
+  }
+});
+
+test("accept on an interrupted task is still refused", async (t) => {
+  const { app, origin, id, get } = await reviewFixture(t);
+  app.store.run("UPDATE durable_tasks SET state='interrupted' WHERE id=?", id);
+  const before = get();
+  const refused = await callDurableTask(app, origin, 1, {
+    action: "accept",
+    id,
+    artifactVersion: before.artifactVersion,
+  });
+  assert.equal(refused.isError, true, refused.text);
+  assert.equal(
+    refused.text,
+    "Durable task is interrupted. Review requires ready_for_review.",
+  );
+  assert.deepEqual(get(), before);
+});
+
 test("accept and reject cannot see or change tasks in another conversation", async (t) => {
   const { app, id, get } = await reviewFixture(t);
   const foreign = await app.create();
