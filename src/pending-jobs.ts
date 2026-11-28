@@ -14,8 +14,6 @@ export { programPayload };
 import { ensureDiscovered, sandboxCall } from "./discover.js";
 import { wrapUntrustedToolResult } from "./untrusted.js";
 import { redactSecretPatterns } from "./config.js";
-
-export { sandboxCall };
 import {
   buildReadInput,
   isTerminal,
@@ -1087,12 +1085,10 @@ export class PendingJobs {
     );
   }
   /**
-   * Registers the job tools whose name appears in a delegated call. The Executor's
-   * `execute` runs the integration inside its sandbox, so the direct-tool hook never sees
-   * `run_web_automation`; the code the model sent does, and that is enough to know a run
-   * may exist.
+   * Registers a job dispatched inside the Executor's `execute`; true if a row opened.
+   * `execute` runs the integration inside Executor's sandbox, so the direct-tool hook
+   * never sees the job tool; the code the model sent names it.
    */
-  /** Registers a job dispatched inside the Executor's `execute`; true if a row opened. */
   registerDelegated(conversationId: string, payload: unknown) {
     if (this.inJobTurn(conversationId)) return false;
     const catalog = this.manifestByPath();

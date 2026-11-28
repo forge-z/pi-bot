@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { Store } from "./store.js";
 
@@ -18,11 +16,6 @@ export function isSubscriptionProvider(
 export function chatgptAuthMode(env: Record<string, string | undefined>) {
   const raw = env.LLM_AUTH?.trim().toLowerCase();
   return raw === "chatgpt" || raw === "subscription" || raw === "oauth";
-}
-
-export function registerSubscriptionProviders(models: MutableModels) {
-  models.setProvider(openaiProvider());
-  models.setProvider(openaiCodexProvider());
 }
 
 export async function anySubscriptionAuthenticated(models: MutableModels) {

@@ -7,6 +7,7 @@ import {
   clearDiscovery,
   envWithDiscovery,
   resolveTemplates,
+  sandboxCall,
 } from "./discover.js";
 import { findRole, loadHarnessConfig } from "./harness-config.js";
 import { renderTemplate } from "./job-manifest.js";
@@ -15,7 +16,6 @@ import {
   classifyExecutorCall,
   commandExitCode,
   deterministicFailure,
-  sandboxCall,
 } from "./pending-jobs.js";
 import { SCHEDULED_APPROVAL_REFUSAL } from "./guards.js";
 import { durableTaskJobPrefix } from "./durable-tasks.js";

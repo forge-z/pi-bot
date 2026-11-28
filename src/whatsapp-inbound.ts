@@ -180,9 +180,6 @@ function noteAdmittedTurn(
   }
 }
 
-const requestIdFor = whatsappRequestId;
-export { requestIdFor };
-
 interface OpenApproval {
   interactionId: string;
   choices: ApprovalChoice["action"][];
@@ -457,7 +454,7 @@ export async function acceptWhatsAppMessage(
     );
     await app.submit(
       conversationId,
-      requestIdFor(message.messageId),
+      whatsappRequestId(message.messageId),
       text,
       "whatsapp",
       message.chatId,

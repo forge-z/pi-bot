@@ -799,11 +799,6 @@ function declaredInput(env: Env) {
   return ["text" as const, ...images.map(() => "image" as const)];
 }
 /**
- * Registers the generic OpenAI-compatible `llm` provider from env/setup API keys.
- * ChatGPT subscription OAuth uses pi-ai providers `openai` / `openai-codex` via
- * `bootstrapModels` and `npm run login`.
- */
-/**
  * No usable provider: the bot waits for `npm run setup` instead of exiting, so the
  * container keeps the terminal needed to fix it.
  */
@@ -817,6 +812,11 @@ export class SetupRequiredError extends Error {
   }
 }
 
+/**
+ * Registers the generic OpenAI-compatible `llm` provider from env/setup API keys.
+ * ChatGPT subscription OAuth uses pi-ai providers `openai` / `openai-codex` via
+ * `bootstrapModels` and `npm run login`.
+ */
 async function registerLlmApiKeyProvider(
   models: MutableModels,
   env: Env,
