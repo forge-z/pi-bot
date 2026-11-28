@@ -72,6 +72,8 @@ export interface DurableTaskConfig {
   wallClockMs: number;
 }
 
+export const DURABLE_TASK_MAX_TURNS = 50;
+
 const DURABLE_TASK_DEFAULTS: DurableTaskConfig = {
   maxTurns: 12,
   wallClockMs: 900_000,
@@ -348,7 +350,12 @@ function durableTasksFrom(value: unknown): DurableTaskConfig {
     return fallback;
   };
   return {
-    maxTurns: integer("max_turns", DURABLE_TASK_DEFAULTS.maxTurns, 1, 50),
+    maxTurns: integer(
+      "max_turns",
+      DURABLE_TASK_DEFAULTS.maxTurns,
+      1,
+      DURABLE_TASK_MAX_TURNS,
+    ),
     wallClockMs: integer(
       "wall_clock_ms",
       DURABLE_TASK_DEFAULTS.wallClockMs,

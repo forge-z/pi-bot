@@ -372,6 +372,20 @@ const SUBAGENT_DEFAULTS = {
   thinking: "low",
 };
 
+test("durable task max_turns accepts the schema ceiling as a configured default", async () => {
+  const root = await dir();
+  try {
+    const path = join(root, "config.yaml");
+    await writeFile(path, "durable_tasks: { max_turns: 50 }\n");
+    assert.equal(
+      loadHarnessConfig({ CONFIG_FILE: path }).durableTasks.maxTurns,
+      50,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("subagents are off by default, with the documented limits", async () => {
   const root = await dir();
   try {

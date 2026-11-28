@@ -24,7 +24,10 @@ import {
   type Submission,
   type SubmissionId,
 } from "@earendil-works/pi-durable";
-import type { DurableTaskConfig } from "./harness-config.js";
+import {
+  DURABLE_TASK_MAX_TURNS,
+  type DurableTaskConfig,
+} from "./harness-config.js";
 import { logFailure } from "./log.js";
 import { elapsedText, formatDayClock } from "./pending-jobs.js";
 import { settleFailureReason, type Runtime } from "./runtime.js";
@@ -475,8 +478,8 @@ export class DurableTasks {
 
   /**
    * `maxTurns` is the task's own turn budget for every attempt, kept in
-   * budgetTurns: 1 up to the configured durable_tasks.max_turns. Absent, it
-   * stores 0 and each attempt uses the configured value.
+   * `budgetTurns`. The configured `durable_tasks.max_turns` is only the
+   * default and applies when the omitted budget is stored as 0.
    */
   create(
     conversationId: string,
@@ -492,13 +495,16 @@ export class DurableTasks {
       throw new DurableTaskError(
         `Goal must be non-empty and at most ${DURABLE_TASK_GOAL_MAX} characters`,
       );
-    const ceiling = this.execution?.config.maxTurns ?? 0;
     if (
       maxTurns !== undefined &&
-      !(Number.isSafeInteger(maxTurns) && maxTurns >= 1 && maxTurns <= ceiling)
+      !(
+        Number.isSafeInteger(maxTurns) &&
+        maxTurns >= 1 &&
+        maxTurns <= DURABLE_TASK_MAX_TURNS
+      )
     )
       throw new DurableTaskError(
-        `maxTurns must be an integer from 1 to ${ceiling}, the configured durable_tasks.max_turns ceiling`,
+        `maxTurns must be an integer from 1 to ${DURABLE_TASK_MAX_TURNS}, the per-task ceiling`,
       );
     const budgetTurns = maxTurns ?? 0;
     const now = this.clock();
@@ -827,14 +833,11 @@ export class DurableTasks {
         )
           return;
         const conversation = await runtime.conversation(runId);
-        // The configured value is the ceiling, also for a task created
-        // before the owner lowered it.
         await conversation.configure(
           {
-            maxTurns: Math.min(
-              task.budgetTurns || config.maxTurns,
-              config.maxTurns,
-            ),
+            maxTurns: task.budgetTurns
+              ? Math.min(task.budgetTurns, DURABLE_TASK_MAX_TURNS)
+              : config.maxTurns,
           },
           context,
         );
