@@ -707,6 +707,11 @@ test("Memory config keeps Markdown defaults and rejects invalid external selecti
     ["", { enabled: true }],
     ["memory: {backend: local}", { enabled: true, backend: "local" }],
     [
+      "memory: {backend: advanced, provider: openai}",
+      { enabled: true, backend: "advanced", provider: "openai" },
+    ],
+    ["memory: {backend: advanced}", { enabled: false }],
+    [
       "memory: {backend: executor, app: foo-bar}",
       { enabled: true, backend: "executor", app: "foo-bar" },
     ],

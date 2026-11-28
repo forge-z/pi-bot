@@ -451,17 +451,22 @@ function memoryFrom(raw: unknown, user: Record<string, unknown>): MemoryConfig {
   const selection = isRecord(user.memory) ? user.memory : value;
   const { backend, app, provider } = selection;
   const enabled = value.enabled !== false;
+  if (backend === "advanced" && provider !== "openai") {
+    console.error(
+      "Pi-Agent: memory.provider is invalid. OpenAI is the only supported provider for advanced memory. Memory is disabled.",
+    );
+    return { enabled: false };
+  }
   if (
     (Object.hasOwn(user, "memory") && !isRecord(user.memory)) ||
     (Object.hasOwn(selection, "enabled") &&
       typeof selection.enabled !== "boolean") ||
     (backend === "executor"
       ? !validMemorySlug(app)
-      : backend === "advanced"
-        ? provider !== "gemini" && provider !== "openai"
-        : backend !== "local" &&
-          (Object.hasOwn(selection, "backend") ||
-            Object.hasOwn(selection, "app")))
+      : backend !== "advanced" &&
+        backend !== "local" &&
+        (Object.hasOwn(selection, "backend") ||
+          Object.hasOwn(selection, "app")))
   ) {
     console.error(
       "Pi-Agent: memory configuration is invalid. Memory is disabled.",
@@ -470,11 +475,7 @@ function memoryFrom(raw: unknown, user: Record<string, unknown>): MemoryConfig {
   }
   if (backend === "executor" && validMemorySlug(app))
     return { enabled, backend, app };
-  if (
-    backend === "advanced" &&
-    (provider === "gemini" || provider === "openai")
-  )
-    return { enabled, backend, provider };
+  if (backend === "advanced") return { enabled, backend, provider: "openai" };
   const config: MemoryConfig = {
     enabled,
     ...(backend === "local" ? { backend } : {}),
@@ -678,7 +679,7 @@ export function saveMemoryBackend(
   selection:
     | { backend: "local" }
     | { backend: "executor"; app: string }
-    | { backend: "advanced"; provider: "gemini" | "openai" },
+    | { backend: "advanced"; provider: "openai" },
 ) {
   if (selection.backend === "executor" && !validMemorySlug(selection.app))
     throw new Error("Invalid memory app slug");

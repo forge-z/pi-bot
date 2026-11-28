@@ -28,32 +28,14 @@ import { configureTelegram } from "../src/telegram-polling.js";
 import { Telegram, type TelegramUpdate } from "../src/telegram.js";
 import { acceptWhatsAppMessage } from "../src/whatsapp-inbound.js";
 
-const TARGET = {
-  gemini: {
-    url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent",
-    keyEnv: "GEMINI_API_KEY",
-    dims: 768,
-    bodyText: (body: unknown) =>
-      String(
-        (body as { content?: { parts?: { text?: string }[] } })?.content
-          ?.parts?.[0]?.text ?? "",
-      ),
-    response: (values: number[]) => ({ embedding: { values } }),
-  },
-  openai: {
-    url: "https://api.openai.com/v1/embeddings",
-    keyEnv: "OPENAI_API_KEY",
-    dims: 1536,
-    bodyText: (body: unknown) =>
-      String((body as { input?: string })?.input ?? ""),
-    response: (values: number[]) => ({ data: [{ embedding: values }] }),
-  },
-} as const;
-type EmbedProvider = keyof typeof TARGET;
+const OPENAI_URL = "https://api.openai.com/v1/embeddings";
+const OPENAI_DIMS = 1536;
 
 interface EmbedRequest {
   index: number;
   url: string;
+  method?: string;
+  redirect?: RequestRedirect;
   headers: Record<string, string>;
   body: unknown;
   text: string;
@@ -120,20 +102,15 @@ function memoryNote(wire: string) {
 async function fixture(
   t: TestContext,
   opts: {
-    provider?: EmbedProvider;
     key?: string | null;
     config?: string;
     embed?: (req: EmbedRequest) => unknown;
-    env?: Record<string, string | undefined>;
     initialize?: (store: Store) => void;
     beforeOpen?: (dir: string) => Promise<void>;
   } = {},
 ) {
-  const provider = opts.provider ?? "gemini";
-  const fixtureSpec = TARGET[provider];
   const key = opts.key === undefined ? "fixture-embedding-key" : opts.key;
-  let yaml =
-    opts.config ?? `memory: {backend: advanced, provider: ${provider}}`;
+  let yaml = opts.config ?? "memory: {backend: advanced, provider: openai}";
   const dir = await mkdtemp(join(tmpdir(), "pi-advanced-memory-"));
   const config = join(dir, "config.yaml");
   await writeFile(config, yaml);
@@ -145,29 +122,26 @@ async function fixture(
     "fetch",
     async (input: unknown, init?: RequestInit) => {
       const url = String(input);
-      const spec =
-        url === TARGET.gemini.url
-          ? TARGET.gemini
-          : url === TARGET.openai.url
-            ? TARGET.openai
-            : undefined;
-      if (!spec)
+      if (url !== OPENAI_URL)
         throw new Error(`Unexpected fetch from advanced memory: ${url}`);
       const body = JSON.parse(String(init?.body));
       const req: EmbedRequest = {
         index: requests.length,
         url,
+        method: init?.method,
+        redirect: init?.redirect,
         headers: Object.fromEntries(
           Object.entries((init?.headers ?? {}) as Record<string, string>),
         ),
         body,
-        text: spec.bodyText(body),
+        text: String(body?.input ?? ""),
       };
       requests.push(req);
       const reply = embed
         ? ((await embed(req)) as number[] | { status?: number; body?: unknown })
-        : onehot(req.text, spec.dims);
-      if (Array.isArray(reply)) return Response.json(spec.response(reply));
+        : onehot(req.text, OPENAI_DIMS);
+      if (Array.isArray(reply))
+        return Response.json({ data: [{ embedding: reply }] });
       if (reply instanceof Response) return reply;
       const raw =
         typeof (reply as { body?: unknown })?.body === "string"
@@ -200,8 +174,7 @@ async function fixture(
   const env = {
     DATA_DIR: dir,
     CONFIG_FILE: config,
-    ...(key ? { [fixtureSpec.keyEnv]: key } : {}),
-    ...opts.env,
+    OPENAI_API_KEY: key ?? undefined,
   };
   const options: RuntimeOptions = {
     dir,
@@ -264,20 +237,20 @@ test("advanced memory config parses, rejects invalid blocks and saves preserving
   const env = { DATA_DIR: dir, CONFIG_FILE: config };
   const curator = { provider: "faux", model_id: "cheap" };
   assert.equal(loadHarnessConfig(env).memory.backend, undefined);
-  saveMemoryBackend(env, { backend: "advanced", provider: "gemini" });
+  saveMemoryBackend(env, { backend: "advanced", provider: "openai" });
   assert.deepEqual(parse(await readFile(config, "utf8")), {
     memory: {
       enabled: false,
       curator_model: curator,
       backend: "advanced",
-      provider: "gemini",
+      provider: "openai",
     },
     web: { weather: false },
   });
   assert.deepEqual(loadHarnessConfig(env).memory, {
     enabled: false,
     backend: "advanced",
-    provider: "gemini",
+    provider: "openai",
   });
   saveMemoryBackend(env, { backend: "local" });
   assert.deepEqual(parse(await readFile(config, "utf8")).memory, {
@@ -310,6 +283,25 @@ test("the packaged memory menu routes the three backends", () => {
   assert.equal(routeMemoryMenu("9"), undefined);
 });
 
+test("an unsupported advanced provider disables memory and the bot still answers", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const f = await fixture(t, {
+    config: "memory: {backend: advanced, provider: gemini}",
+  });
+  assert.deepEqual(loadHarnessConfig(f.env).memory, { enabled: false });
+  assert.ok(
+    errors.mock.calls.some(
+      ({ arguments: args }) =>
+        args[0] ===
+        "Pi-Agent: memory.provider is invalid. OpenAI is the only supported provider for advanced memory. Memory is disabled.",
+    ),
+  );
+  assert.equal(f.app.showMemory(), "Memory is disabled.");
+  await f.send(1, "Do you remember the launch plan?");
+  assert.equal(f.chat.length, 1);
+  assert.equal(f.requests.length, 0);
+});
+
 test("recall runs only on explicit past-context cues and never for greetings, scheduled turns or opt-outs", async (t) => {
   const f = await fixture(t);
   assert.match(
@@ -323,17 +315,12 @@ test("recall runs only on explicit past-context cues and never for greetings, sc
   await f.send(4, "Do you remember the launch plan?", "system");
   await f.send(5, "Do not use memory. Do you remember the launch plan?");
   await f.send(6, "Não use a memória. Você se lembra do lançamento?");
-  assert.equal(
-    f.requests.filter((req) => req.text.startsWith("Search query:")).length,
-    0,
-  );
+  assert.equal(f.requests.length, 1);
   assert.doesNotMatch(f.chat.join(" "), /The launch is scheduled for May/);
   await f.send(7, "Do you remember the launch plan?");
   assert.equal(f.requests.length, 2);
   const query = f.requests[1]!;
-  assert.equal(query.url, TARGET.gemini.url);
-  assert.equal(query.headers["x-goog-api-key"], "fixture-embedding-key");
-  assert.equal(query.text, "Search query: Do you remember the launch plan?");
+  assert.equal(query.text, "Do you remember the launch plan?");
   assert.deepEqual(memoryNote(f.chat.at(-1)!)!, [
     { key: "launch", text: "The launch is scheduled for May" },
   ]);
@@ -352,9 +339,9 @@ test("facts persist across restart with private file permissions and no re-embed
   );
   assert.match(f.app.showMemory(), /launch — The launch is scheduled for May/);
   await f.send(1, "Do you remember the launch plan?");
-  assert.equal(
-    f.requests.filter((req) => req.text.startsWith("Document:")).length,
-    1,
+  assert.deepEqual(
+    f.requests.map(({ text }) => text),
+    ["The launch is scheduled for May", "Do you remember the launch plan?"],
   );
   assert.match(f.chat.at(-1)!, /The launch is scheduled for May/);
 });
@@ -366,21 +353,21 @@ test("corrections bump the revision; late embeddings never land on a stale revis
   });
   f.app.rememberMemory("launch Launch is in April");
   f.app.rememberMemory("launch Launch is in May");
-  gates[0]!(onehot("April", TARGET.gemini.dims));
+  gates[0]!(onehot("April", OPENAI_DIMS));
   await delay(50);
   const stale = factRow(f.dir, "launch")!;
   assert.equal(stale.revision, 2);
   assert.equal(stale.text, "Launch is in May");
   assert.equal(stale.embedding, null);
-  gates[1]!(onehot("May", TARGET.gemini.dims));
+  gates[1]!(onehot("May", OPENAI_DIMS));
   await f.app.advancedMemory!.idle();
   const updated = factRow(f.dir, "launch")!;
   assert.equal(updated.revision, 2);
-  assert.equal(updated.embeddingModel, "gemini:gemini-embedding-2:768");
-  assert.deepEqual(JSON.parse(updated.embedding!), onehot("May", 768));
+  assert.equal(updated.embeddingModel, "openai:text-embedding-3-small:1536");
+  assert.deepEqual(JSON.parse(updated.embedding!), onehot("May", OPENAI_DIMS));
   f.app.rememberMemory("name My name is Zed");
   assert.match(f.app.forgetMemory("name"), /Forgot name/);
-  gates[2]!(onehot("Zed", TARGET.gemini.dims));
+  gates[2]!(onehot("Zed", OPENAI_DIMS));
   await f.app.advancedMemory!.idle();
   assert.equal(factRow(f.dir, "name"), undefined);
   assert.match(f.app.rememberMemory("name My name is Zed"), /was forgotten/);
@@ -439,42 +426,47 @@ test("bounds: key, fact length, active cap, query bound and at most five results
   assert.match(f.app.rememberMemory("launch Corrected text"), /Updated launch/);
   assert.match(f.app.forgetMemory("fact-1"), /Forgot fact-1/);
   assert.match(f.app.rememberMemory("extra Now there is room"), /Saved extra/);
+  f.env.OPENAI_API_KEY = "fixture-embedding-key";
   await f.send(1, "Do you remember the shared fact? " + "z".repeat(400));
   const facts = memoryNote(f.chat.at(-1)!)!;
   assert.ok(Array.isArray(facts) && facts.length > 0 && facts.length <= 5);
-  const sent = f.requests.at(-1);
-  assert.ok(!sent || Array.from(sent.text).length <= 316, sent?.text);
+  assert.equal(f.requests.length, 1);
+  assert.equal(Array.from(f.requests[0]!.text).length, 300);
 });
 
 test("wrong dimensions and incompatible identities keep the lexical path honest", async (t) => {
+  const vector = onehot("Orion", OPENAI_DIMS);
   const f = await fixture(t, {
-    embed: () => new Array(64).fill(1),
-    env: { OPENAI_API_KEY: "fixture-embedding-key" },
+    embed: ({ index }) => (index === 0 ? new Array(64).fill(1) : vector),
   });
   f.app.rememberMemory("launch The launch is scheduled for May");
   await f.app.advancedMemory!.idle();
   assert.equal(factRow(f.dir, "launch")!.embedding, null);
   await f.send(1, "Do you remember the launch plan?");
   assert.match(f.chat.at(-1)!, /The launch is scheduled for May/);
-  await f.reopen("memory: {backend: advanced, provider: openai}");
-  await f.send(102, "Do you remember the launch plan?");
-  assert.equal(f.requests.at(-1)!.url, TARGET.openai.url);
-  assert.match(
-    f.requests.at(-1)!.headers["authorization"],
-    /Bearer fixture-embedding-key/,
+  const db = new DatabaseSync(join(f.dir, "memory-advanced.sqlite"));
+  try {
+    db.prepare(
+      "UPDATE memory_facts SET embedding = ?, embeddingModel = ? WHERE key = ?",
+    ).run(JSON.stringify(vector), "legacy:another-model:1536", "launch");
+  } finally {
+    db.close();
+  }
+  await f.reopen();
+  await f.send(102, "Do you remember Orion?");
+  assert.equal(memoryNote(f.chat.at(-1)!), undefined);
+  assert.deepEqual(
+    f.requests.map(({ text }) => text),
+    [
+      "The launch is scheduled for May",
+      "Do you remember the launch plan?",
+      "Do you remember Orion?",
+    ],
   );
-  assert.match(f.chat.at(-1)!, /The launch is scheduled for May/);
   assert.equal(
-    f.requests.filter((req) => req.text.startsWith("Document:")).length,
-    1,
+    factRow(f.dir, "launch")!.embeddingModel,
+    "legacy:another-model:1536",
   );
-  assert.equal(
-    f.requests.filter((req) => req.url === TARGET.openai.url).length,
-    1,
-  );
-  const row = factRow(f.dir, "launch")!;
-  assert.equal(row.embeddingModel, null);
-  assert.equal(row.revision, 1);
 });
 
 test("a missing key or a provider timeout never blocks retention, listing, forgetting or lexical recall", async (t) => {
@@ -485,7 +477,7 @@ test("a missing key or a provider timeout never blocks retention, listing, forge
   );
   assert.match(
     missing.app.showMemory(),
-    /lexical only \(no GEMINI_API_KEY set\)/,
+    /lexical only \(no OPENAI_API_KEY set\)/,
   );
   await missing.send(1, "Do you remember the launch plan?");
   assert.match(missing.chat.at(-1)!, /The launch is scheduled for May/);
@@ -510,7 +502,7 @@ test("a missing key or a provider timeout never blocks retention, listing, forge
   await slow.send(1, "Do you remember the launch plan?");
   assert.ok(performance.now() - start < 1_000);
   assert.match(slow.chat.at(-1)!, /The launch is scheduled for May/);
-  assert.match(slow.app.showMemory(), /lexical and gemini embeddings/);
+  assert.match(slow.app.showMemory(), /lexical and openai embeddings/);
 });
 
 test("secret-shaped text never reaches the provider and is quoted as data", async (t) => {
@@ -565,9 +557,9 @@ test("recall attaches to the steering cue, is cached per turn, and a delete insi
     await f.app.submit(f.id, "steer-style", "Responda em uma frase.", "web");
   });
   await f.send(1, "Comece a responder.");
-  assert.equal(
-    f.requests.filter((req) => !req.text.startsWith("Document:")).length,
-    1,
+  assert.deepEqual(
+    f.requests.map(({ text }) => text),
+    ["The launch is scheduled for May", "Do you remember the launch decision?"],
   );
   const { messages } = JSON.parse(f.chat.at(-1)!);
   const users = messages.filter((m: { role: string }) => m.role === "user");
@@ -584,22 +576,34 @@ test("recall attaches to the steering cue, is cached per turn, and a delete insi
 });
 
 test("openai embeddings use the fixed official endpoint, Bearer auth and 1536 dimensions", async (t) => {
-  const f = await fixture(t, { provider: "openai" });
+  const vector = onehot("Orion", 1536);
+  const f = await fixture(t, { embed: () => vector });
   f.app.rememberMemory("launch The launch is scheduled for May");
   await f.app.advancedMemory!.idle();
   const [req] = f.requests;
-  assert.equal(req!.url, TARGET.openai.url);
-  assert.equal(req!.headers["authorization"], "Bearer fixture-embedding-key");
+  assert.equal(req!.url, OPENAI_URL);
+  assert.equal(req!.method, "POST");
+  assert.equal(req!.redirect, "error");
+  assert.deepEqual(req!.headers, {
+    authorization: "Bearer fixture-embedding-key",
+    "content-type": "application/json",
+  });
   assert.deepEqual(req!.body, {
     model: "text-embedding-3-small",
     input: "The launch is scheduled for May",
   });
-  await f.send(1, "Do you remember the launch plan?");
+  assert.equal(f.app.advancedMemory?.provider, "openai");
+  const row = factRow(f.dir, "launch")!;
+  assert.equal(row.embeddingModel, "openai:text-embedding-3-small:1536");
+  assert.deepEqual(JSON.parse(row.embedding!), vector);
+  await f.send(1, "Do you remember Orion?");
   assert.deepEqual(f.requests.at(-1)!.body, {
     model: "text-embedding-3-small",
-    input: "Do you remember the launch plan?",
+    input: "Do you remember Orion?",
   });
-  assert.match(f.chat.at(-1)!, /The launch is scheduled for May/);
+  assert.deepEqual(memoryNote(f.chat.at(-1)!), [
+    { key: "launch", text: "The launch is scheduled for May" },
+  ]);
 });
 
 test("switching backends preserves the inactive stores and the legacy queue", async (t) => {
@@ -617,7 +621,7 @@ test("switching backends preserves the inactive stores and the legacy queue", as
     ]),
   );
   const pending = f.app.store.get("SELECT * FROM memory_curator");
-  await f.reopen("memory: {backend: advanced, provider: gemini}");
+  await f.reopen("memory: {backend: advanced, provider: openai}");
   assert.equal(
     await readFile(join(f.dir, "memory", "MEMORY.md"), "utf8"),
     local,
@@ -736,8 +740,8 @@ test("an unreadable store surfaces safe messages without falling back to another
 test("malformed provider payloads leave the lexical path working", async (t) => {
   const bodies = [
     "not json at all",
-    JSON.stringify({ embedding: { values: "no" } }),
-    JSON.stringify({ embedding: { values: [1, "x", 3] } }),
+    JSON.stringify({ data: [{ embedding: "no" }] }),
+    JSON.stringify({ data: [{ embedding: [1, "x", 3] }] }),
     JSON.stringify({ unrelated: true }),
   ];
   let index = 0;

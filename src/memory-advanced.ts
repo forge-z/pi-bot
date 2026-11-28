@@ -18,49 +18,13 @@ const RESULTS_LIMIT = 5;
 const LIST_LIMIT = 40;
 const EMBEDDING_BODY_LIMIT = 1_000_000;
 
-interface EmbeddingSpec {
-  keyEnv: string;
-  url: string;
-  model: string;
-  dims: number;
-  headers: (key: string) => Record<string, string>;
-  request: (text: string, kind: "query" | "document") => unknown;
-  values: (body: unknown) => unknown;
-}
-
-/** Fixed official HTTPS endpoints. No user-supplied host, no redirects. */
-const EMBEDDING_SPECS: Record<"gemini" | "openai", EmbeddingSpec> = {
-  gemini: {
-    keyEnv: "GEMINI_API_KEY",
-    url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent",
-    model: "gemini-embedding-2",
-    dims: 768,
-    headers: (key) => ({ "x-goog-api-key": key }),
-    // shortcut: gemini-embedding-2 has no taskType; retrieval phrasing goes in content.
-    request: (text, kind) => ({
-      content: {
-        parts: [
-          {
-            text: `${kind === "query" ? "Search query" : "Document"}: ${text}`,
-          },
-        ],
-      },
-      outputDimensionality: 768,
-    }),
-    values: (body) =>
-      (body as { embedding?: { values?: unknown } })?.embedding?.values,
-  },
-  openai: {
-    keyEnv: "OPENAI_API_KEY",
-    url: "https://api.openai.com/v1/embeddings",
-    model: "text-embedding-3-small",
-    dims: 1536,
-    headers: (key) => ({ authorization: `Bearer ${key}` }),
-    request: (text) => ({ model: "text-embedding-3-small", input: text }),
-    values: (body) =>
-      (body as { data?: { embedding?: unknown }[] })?.data?.[0]?.embedding,
-  },
-};
+/** Fixed official HTTPS endpoint. No user-supplied host, no redirects. */
+const OPENAI_EMBEDDING = {
+  keyEnv: "OPENAI_API_KEY",
+  url: "https://api.openai.com/v1/embeddings",
+  model: "text-embedding-3-small",
+  dims: 1536,
+} as const;
 
 interface Fact {
   key: string;
@@ -95,7 +59,6 @@ function cosine(a: readonly number[], b: readonly number[]) {
  * nothing here writes the Markdown or Executor stores.
  */
 export class AdvancedMemory {
-  private readonly spec: EmbeddingSpec;
   private readonly file: string;
   private readonly directory: string;
   private readonly turns = new Map<string, Promise<Fact[] | undefined>>();
@@ -106,20 +69,19 @@ export class AdvancedMemory {
 
   constructor(
     dir: string,
-    readonly provider: "gemini" | "openai",
+    readonly provider: "openai",
     private readonly redact: (text: string) => string,
     private readonly env: Record<string, string | undefined>,
     private readonly deadlineMs = 3_000,
     private readonly now: () => number = Date.now,
   ) {
-    this.spec = EMBEDDING_SPECS[provider];
     this.file = join(dir, "memory-advanced.sqlite");
     this.directory = dir;
   }
 
   /** Persisted model/encoding identity; vectors from any other identity are ignored. */
   private get identity() {
-    return `${this.provider}:${this.spec.model}:${this.spec.dims}`;
+    return `${this.provider}:${OPENAI_EMBEDDING.model}:${OPENAI_EMBEDDING.dims}`;
   }
 
   private safeText(text: string) {
@@ -243,9 +205,9 @@ export class AdvancedMemory {
   }
 
   show(): string {
-    const status = this.env[this.spec.keyEnv]?.trim()
+    const status = this.env[OPENAI_EMBEDDING.keyEnv]?.trim()
       ? `Recall: lexical and ${this.provider} embeddings.`
-      : `Recall: lexical only (no ${this.spec.keyEnv} set).`;
+      : `Recall: lexical only (no ${OPENAI_EMBEDDING.keyEnv} set).`;
     const db = this.open();
     if (!db) return "Memory could not be read.";
     try {
@@ -388,7 +350,7 @@ export class AdvancedMemory {
           )
           .all() as unknown as FactRow[]
       ).slice(0, ADVANCED_FACTS_LIMIT);
-      const queryVector = await this.vector(query, "query");
+      const queryVector = await this.vector(query);
       const tokens = words(query);
       const scored: (Fact & { score: number })[] = [];
       for (const row of rows) {
@@ -417,7 +379,7 @@ export class AdvancedMemory {
     try {
       const vector = JSON.parse(row.embedding);
       return Array.isArray(vector) &&
-        vector.length === this.spec.dims &&
+        vector.length === OPENAI_EMBEDDING.dims &&
         vector.every(
           (value) => typeof value === "number" && Number.isFinite(value),
         )
@@ -433,7 +395,7 @@ export class AdvancedMemory {
     revision: number;
     text: string;
   }) {
-    const work = this.vector(fact.text, "document")
+    const work = this.vector(fact.text)
       .then(async (vector) => {
         if (!vector) return;
         const db = this.open();
@@ -448,31 +410,29 @@ export class AdvancedMemory {
   }
 
   /** Sends only the one bounded, redacted text. No credentials or history. */
-  private async vector(
-    text: string,
-    kind: "query" | "document",
-  ): Promise<number[] | undefined> {
-    const key = this.env[this.spec.keyEnv]?.trim();
+  private async vector(text: string): Promise<number[] | undefined> {
+    const key = this.env[OPENAI_EMBEDDING.keyEnv]?.trim();
     const safe = this.safeText(text);
     if (!key || !safe || this.closed) return;
     try {
       return await memoryDeadline(this.deadlineMs, async (signal) => {
-        const response = await fetch(this.spec.url, {
+        const response = await fetch(OPENAI_EMBEDDING.url, {
           method: "POST",
           headers: {
-            ...this.spec.headers(key),
+            authorization: `Bearer ${key}`,
             "content-type": "application/json",
           },
-          body: JSON.stringify(this.spec.request(safe, kind)),
+          body: JSON.stringify({ model: OPENAI_EMBEDDING.model, input: safe }),
           signal,
           redirect: "error",
         });
         if (!response.ok) return;
         const raw = await boundedText(response, EMBEDDING_BODY_LIMIT);
         if (raw === undefined) return;
-        const values = this.spec.values(JSON.parse(raw));
+        const body = JSON.parse(raw) as { data?: { embedding?: unknown }[] };
+        const values = body?.data?.[0]?.embedding;
         return Array.isArray(values) &&
-          values.length === this.spec.dims &&
+          values.length === OPENAI_EMBEDDING.dims &&
           values.every(
             (value) => typeof value === "number" && Number.isFinite(value),
           )
