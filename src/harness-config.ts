@@ -8,8 +8,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import { isMap, parse, parseDocument, type Document } from "yaml";
 import { DEFAULT_REACTION_DELAY_MS, reactionDelayMs } from "./reaction-ack.js";
 import { validMemorySlug } from "./memory-executor.js";
@@ -72,13 +70,6 @@ export const DEFAULT_INTERACTIVE_BUDGET_MS = 180_000;
 export interface DurableTaskConfig {
   maxTurns: number;
   wallClockMs: number;
-  /**
-   * Model id each attempt runs on, in the run conversation's provider.
-   * Absent, the run keeps the chat default it was created with.
-   */
-  model?: string;
-  /** Thinking level each attempt runs on. Absent, the chat default. */
-  effort?: ModelThinkingLevel;
 }
 
 export const DURABLE_TASK_MAX_TURNS = 50;
@@ -360,11 +351,9 @@ function durableTasksFrom(value: unknown): DurableTaskConfig {
     invalid(field);
     return fallback;
   };
-  const { model, effort } = value;
-  if (model !== undefined && (typeof model !== "string" || !model.trim()))
-    invalid("model");
-  const level = MODEL_THINKING_LEVELS.find((item) => item === effort);
-  if (effort !== undefined && !level) invalid("effort");
+  for (const field of Object.keys(value))
+    if (field !== "max_turns" && field !== "wall_clock_ms")
+      console.error(`Pi-Agent: unknown config field durable_tasks.${field}.`);
   return {
     maxTurns: integer(
       "max_turns",
@@ -378,9 +367,6 @@ function durableTasksFrom(value: unknown): DurableTaskConfig {
       Number.MIN_SAFE_INTEGER,
       Number.MAX_SAFE_INTEGER,
     ),
-    // Absent or invalid leaves the key out, so the run inherits the chat default.
-    ...(typeof model === "string" && model.trim() ? { model } : {}),
-    ...(level ? { effort: level } : {}),
   };
 }
 

@@ -19,23 +19,30 @@ import {
   withAbortSignal,
 } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   ConversationIdle,
   InboxDoc,
   type AgentState,
   type Conversation,
+  type ConversationId,
   type EntryId,
   type Submission,
   type SubmissionId,
 } from "@earendil-works/pi-durable";
+import { migrateDurableTaskModel } from "./durable-task-model-migration.js";
 import {
   DURABLE_TASK_MAX_TURNS,
   type DurableTaskConfig,
 } from "./harness-config.js";
 import { logFailure } from "./log.js";
 import { elapsedText, formatDayClock } from "./pending-jobs.js";
-import { settleFailureReason, type Runtime } from "./runtime.js";
+import {
+  settleFailureReason,
+  type AssistantOutput,
+  type Runtime,
+} from "./runtime.js";
 import { hash, type Store } from "./store.js";
 import { wrapUntrustedToolResult } from "./untrusted.js";
 
@@ -107,8 +114,8 @@ type Execution = {
     | "submit"
     | "harness"
     | "withProviderAdmission"
-    | "readAssistantAnswer"
-    | "readRunText"
+    | "readAssistantOutput"
+    | "readRunOutput"
     | "queueTopicNotice"
     | "flushTelegramPending"
     | "settings"
@@ -117,14 +124,21 @@ type Execution = {
   dir: string;
 };
 type Attempt = DurableTask & { deadlineAt: number };
+type TaskModelSelection = {
+  model?: string;
+  effort?: ModelThinkingLevel;
+  inherited: { model: string; effort: ModelThinkingLevel };
+};
 /**
  * `text` of a budget stop or failure is the assistant text the run wrote: ""
  * when it wrote none, undefined when it cannot be read where the run ended.
  */
-type Outcome =
+type Outcome = (
   | { kind: "done"; text: string }
   | { kind: "budget"; error: string; text?: string }
-  | { kind: "failure"; error: string; text?: string };
+  | { kind: "failure"; error: string; text?: string }
+) &
+  Pick<AssistantOutput, "model" | "effort">;
 
 /** One tick's retention pass: rows deleted, rows kept because their directory is
  * not their own under the artifacts root, and failures (rows kept). */
@@ -181,6 +195,7 @@ function doneArtifact(task: Attempt, finished: number, text: string) {
       `Attempt: ${task.attempts}`,
       `Finished: ${new Date(finished).toISOString()}`,
       `Goal: ${task.goal}`,
+      ...(task.model ? [`Model: ${task.model}`] : []),
     ],
     text,
   );
@@ -207,6 +222,7 @@ function failedArtifact(
       `Attempt: ${task.attempts}`,
       `Recorded: ${new Date(recorded).toISOString()}`,
       `Goal: ${task.goal}`,
+      ...(task.model ? [`Model: ${task.model}`] : []),
     ],
     failure.text === undefined
       ? RUN_TEXT_UNAVAILABLE
@@ -267,8 +283,42 @@ function reasonText(lastError: string) {
 }
 
 /** Tool result of create: one line, no structured value for the model to echo. */
-export function durableTaskCreatedText(task: DurableTask) {
-  return `Tarefa ${shortId(task.id)} criada, ${STATE_LABELS[task.state]}. O agendador a executa em uma conversa própria. Pode me perguntar como está a qualquer momento.`;
+export function durableTaskCreatedText(task: DurableTask, originModel: string) {
+  const created = `Tarefa ${shortId(task.id)} criada, ${STATE_LABELS[task.state]}`;
+  if (task.modelOverride)
+    return `${created}, com ${task.modelOverride}. O agendador a executa em uma conversa própria.`;
+  const inherited =
+    task.attempts === 0 ? (task.model ?? originModel) : originModel;
+  return `${created}, com o mesmo modelo desta conversa (${inherited}).`;
+}
+
+export function resolveDurableTaskModel(
+  requested: string,
+  providers: string[],
+) {
+  const model = requested.trim();
+  const slash = model.indexOf("/");
+  if (!model || /\s/.test(model) || slash === 0 || slash === model.length - 1)
+    throw new DurableTaskError(
+      "Tarefa não criada: informe o modelo no formato provedor/modelo.",
+    );
+  if (!providers.length)
+    throw new DurableTaskError(
+      "Tarefa não criada: nenhum provedor está configurado.",
+    );
+  if (slash === -1) {
+    if (providers.length === 1) return `${providers[0]}/${model}`;
+    const count = providers.length === 2 ? "dois" : providers.length;
+    throw new DurableTaskError(
+      `Tarefa não criada: informe o provedor, porque há ${count} configurados (${providers.join(", ")}). Use provedor/modelo.`,
+    );
+  }
+  const provider = model.slice(0, slash);
+  if (!providers.includes(provider))
+    throw new DurableTaskError(
+      `Tarefa não criada: o provedor "${provider}" não está configurado. Provedores configurados: ${providers.join(", ")}. Use provedor/modelo.`,
+    );
+  return model;
 }
 
 export function durableTaskListText(tasks: DurableTask[], now: number) {
@@ -279,7 +329,8 @@ export function durableTaskListText(tasks: DurableTask[], now: number) {
       goal.length > LIST_GOAL_MAX
         ? `${goal.slice(0, LIST_GOAL_MAX).join("")}…`
         : goal.join("");
-    return `${shortId(task.id)} ${STATE_LABELS[task.state]}, há ${elapsedText(now - task.createdAt)}, ${excerpt}`;
+    const model = task.model ? ` · ${task.model}` : "";
+    return `${shortId(task.id)} ${STATE_LABELS[task.state]}, há ${elapsedText(now - task.createdAt)}, ${excerpt}${model}`;
   });
   const count = tasks.length === 1 ? "1 tarefa" : `${tasks.length} tarefas`;
   return [`${count} nesta conversa:`, ...lines].join("\n");
@@ -303,6 +354,7 @@ export function durableTaskShowText(
     `Objetivo: ${task.goal}`,
     `Criada em ${formatDayClock(task.createdAt, env)}, atualizada em ${formatDayClock(task.updatedAt, env)}`,
   ];
+  if (task.model) lines.push(`Modelo: ${task.model}`);
   if (task.lastError) lines.push(`Último erro: ${reasonText(task.lastError)}`);
   if (artifactPath)
     lines.push(
@@ -389,6 +441,10 @@ export interface DurableTask {
   deadlineAt: number | null;
   pendingInput: string | null;
   budgetTurns: number;
+  model: string | null;
+  effort: ModelThinkingLevel | null;
+  modelOverride: string | null;
+  effortOverride: ModelThinkingLevel | null;
   artifactPath: string | null;
   artifactSha256: string | null;
   artifactBytes: number | null;
@@ -427,6 +483,7 @@ export class DurableTasks {
         store.db.exec(
           `ALTER TABLE durable_tasks ADD COLUMN ${name} ${definition}`,
         );
+    migrateDurableTaskModel(store);
     store.db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS durable_tasks_creation ON durable_tasks(conversationId, creationKey);
       CREATE INDEX IF NOT EXISTS durable_tasks_conversation ON durable_tasks(conversationId, createdAt);
@@ -492,6 +549,7 @@ export class DurableTasks {
     goal: string,
     creationKey?: string,
     maxTurns?: number,
+    selection?: TaskModelSelection,
   ) {
     if (
       typeof goal !== "string" ||
@@ -513,10 +571,15 @@ export class DurableTasks {
         `maxTurns must be an integer from 1 to ${DURABLE_TASK_MAX_TURNS}, the per-task ceiling`,
       );
     const budgetTurns = maxTurns ?? 0;
+    const modelOverride = selection?.model ?? null;
+    const effortOverride = selection?.effort ?? null;
+    const model = modelOverride ?? selection?.inherited.model ?? null;
+    const effort = effortOverride ?? selection?.inherited.effort ?? null;
     const now = this.clock();
     const created = this.store.get<DurableTask>(
-      `INSERT INTO durable_tasks(id,conversationId,goal,state,createdAt,updatedAt,creationKey,budgetTurns)
-       VALUES (?,?,?,'queued',?,?,?,?)
+      `INSERT INTO durable_tasks(id,conversationId,goal,state,createdAt,updatedAt,creationKey,budgetTurns,
+         model,effort,modelOverride,effortOverride)
+       VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)
        ON CONFLICT(conversationId,creationKey) DO NOTHING RETURNING *`,
       randomUUID(),
       conversationId,
@@ -525,6 +588,10 @@ export class DurableTasks {
       now,
       creationKey ?? null,
       budgetTurns,
+      model,
+      effort,
+      modelOverride,
+      effortOverride,
     );
     if (created) return created;
     const prior = this.store.get<DurableTask>(
@@ -532,7 +599,13 @@ export class DurableTasks {
       conversationId,
       creationKey ?? null,
     );
-    if (!prior || prior.goal !== goal || prior.budgetTurns !== budgetTurns)
+    if (
+      !prior ||
+      prior.goal !== goal ||
+      prior.budgetTurns !== budgetTurns ||
+      prior.modelOverride !== modelOverride ||
+      prior.effortOverride !== effortOverride
+    )
       throw new DurableTaskError(
         "Creation key already used with different content",
       );
@@ -778,6 +851,26 @@ export class DurableTasks {
     );
   }
 
+  private async attemptSettings(task: Attempt, runtime: Execution["runtime"]) {
+    const first = task.attempts === 1;
+    const model = task.modelOverride ?? (first ? task.model : null);
+    const effort = task.effortOverride ?? (first ? task.effort : null);
+    if (model !== null && effort !== null) return { model, effort };
+
+    // A task can outlive its origin's availability to interactive callers.
+    const origin = await runtime.harness.conversation(
+      Number(task.conversationId) as ConversationId,
+      context,
+    );
+    const agent = await origin?.agent(context);
+    const ref = agent?.model ?? runtime.settings.defaults();
+    return {
+      model: model ?? `${ref.provider}/${ref.modelId}`,
+      effort:
+        effort ?? agent?.thinkingLevel ?? runtime.settings.defaults().effort,
+    };
+  }
+
   /**
    * Prunes first, then claims. The prune is synchronous and never throws, so it
    * cannot delay or fail the claim; running it ahead of the settlement guard
@@ -824,10 +917,11 @@ export class DurableTasks {
         Math.min(now + config.wallClockMs, Number.MAX_SAFE_INTEGER),
       );
       if (!task) return;
+      let attempt: Attempt = { ...task, model: null, effort: null };
       try {
         if (this.clock() >= task.deadlineAt) {
           // Nothing was submitted in this attempt, so it wrote no text.
-          this.settle(task, {
+          this.settle(attempt, {
             kind: "budget",
             error: BUDGET_TIMEOUT,
             text: "",
@@ -852,35 +946,42 @@ export class DurableTasks {
         )
           return;
         const conversation = await runtime.conversation(runId);
-        // The same fields /model and /thinking configure. Unset, the run keeps
-        // the chat default it was created with, and only maxTurns changes.
-        const model = config.model && {
-          provider:
-            (await conversation.agent(context)).model?.provider ??
-            runtime.settings.provider,
-          modelId: config.model,
-        };
+        const { model, effort } = await this.attemptSettings(task, runtime);
+        const slash = model.indexOf("/");
         await conversation.configure(
           {
             maxTurns: task.budgetTurns
               ? Math.min(task.budgetTurns, DURABLE_TASK_MAX_TURNS)
               : config.maxTurns,
-            ...(model ? { model } : {}),
-            ...(config.effort === undefined
-              ? {}
-              : { thinkingLevel: config.effort }),
+            model: {
+              provider: model.slice(0, slash),
+              modelId: model.slice(slash + 1),
+            },
+            thinkingLevel: effort,
           },
           context,
         );
         if (this.clock() >= task.deadlineAt) {
           // Nothing was submitted in this attempt, so it wrote no text.
-          this.settle(task, {
+          this.settle(attempt, {
             kind: "budget",
             error: BUDGET_TIMEOUT,
             text: "",
           });
           return;
         }
+        if (
+          !this.store.run(
+            `UPDATE durable_tasks SET model=?, effort=?
+             WHERE id=? AND state='running' AND attempts=?`,
+            model,
+            effort,
+            task.id,
+            task.attempts,
+          ).changes
+        )
+          return;
+        attempt = { ...task, model, effort };
         const { submissionId } = await runtime.submit(
           runId,
           requestIdFor(task),
@@ -891,7 +992,12 @@ export class DurableTasks {
           null,
         );
         this.activeRun = { taskId: task.id, conversation };
-        this.settlement = this.watch(task, conversation, submissionId, runtime)
+        this.settlement = this.watch(
+          attempt,
+          conversation,
+          submissionId,
+          runtime,
+        )
           .catch((error: unknown) =>
             logFailure("Durable task settlement failed", error),
           )
@@ -900,7 +1006,7 @@ export class DurableTasks {
             this.settlement = undefined;
           });
       } catch (error) {
-        this.settle(task, this.failure(task, error));
+        this.settle(attempt, this.failure(attempt, error));
       }
     });
     return pruned;
@@ -1005,11 +1111,11 @@ export class DurableTasks {
           throw new DurableTaskError("Missing execution answer");
         outcome = {
           kind: "done",
-          text: await runtime.readAssistantAnswer(
+          ...(await runtime.readAssistantOutput(
             conversation,
             result.answer,
             waitContext,
-          ),
+          )),
         };
       } else if (result.reason === "turn_limit")
         outcome = { kind: "budget", error: "budget_turns" };
@@ -1027,12 +1133,12 @@ export class DurableTasks {
           ? outcome
           : {
               ...outcome,
-              text: await this.runText(
+              ...(await this.runOutput(
                 runtime,
                 conversation,
                 submission,
                 entry,
-              ),
+              )),
             };
       if (!signal.aborted) this.settle(task, result);
       return;
@@ -1046,10 +1152,10 @@ export class DurableTasks {
     // Free the conversation for the final input and let the abort commit any
     // streamed text before reading the original attempt's evidence.
     if (timedOut) await this.abortBudgetRun(conversation, summaryContext, true);
-    const text =
+    const output =
       outcome.kind === "done"
-        ? outcome.text
-        : await this.runText(runtime, conversation, submission, entry);
+        ? outcome
+        : await this.runOutput(runtime, conversation, submission, entry);
     if (signal.aborted) return;
 
     const error =
@@ -1065,7 +1171,11 @@ export class DurableTasks {
           )
         : undefined;
     if (!signal.aborted)
-      this.settle(task, { kind: "budget", error, text: summary || text });
+      this.settle(task, {
+        ...(summary?.text ? summary : output),
+        kind: "budget",
+        error,
+      });
   }
 
   private async abortBudgetRun(
@@ -1155,12 +1265,17 @@ export class DurableTasks {
         }, context);
       }
       return result?.status === "done" && result.answer !== undefined
-        ? await runtime.readAssistantAnswer(
+        ? await runtime.readAssistantOutput(
             conversation,
             result.answer,
             withAbortSignal(this.shutdown.signal, context),
           )
-        : await this.runText(runtime, conversation, submission, result?.entry);
+        : await this.runOutput(
+            runtime,
+            conversation,
+            submission,
+            result?.entry,
+          );
     } catch (error) {
       if (!summaryContext.abortSignal?.aborted)
         logFailure("Durable task budget summary failed", error);
@@ -1173,7 +1288,7 @@ export class DurableTasks {
    * wrote none or the input was never placed, undefined when the submission or
    * its entries cannot be read. Never throws.
    */
-  private async runText(
+  private async runOutput(
     runtime: Execution["runtime"],
     conversation: Conversation,
     submission: Submission | undefined,
@@ -1185,8 +1300,8 @@ export class DurableTasks {
     try {
       const from = entry ?? (await submission.status(readContext)).entry;
       return from === undefined
-        ? ""
-        : await runtime.readRunText(conversation, from, readContext);
+        ? { text: "" }
+        : await runtime.readRunOutput(conversation, from, readContext);
     } catch (error) {
       if (!signal.aborted)
         logFailure("Durable task run text read failed", error);
@@ -1230,12 +1345,17 @@ export class DurableTasks {
       outcome.kind === "done" ||
       (outcome.kind === "budget" && evidence && !!outcome.text?.trim());
     const state = ready ? "ready_for_review" : retry ? "queued" : "interrupted";
+    const recorded = {
+      ...task,
+      model: outcome.model ?? task.model,
+      effort: outcome.effort ?? task.effort,
+    };
     const path = evidence ? this.artifactFile(task) : null;
     const data = !path
       ? null
       : outcome.kind === "done"
-        ? doneArtifact(task, now, outcome.text)
-        : failedArtifact({ ...task, state }, now, {
+        ? doneArtifact(recorded, now, outcome.text)
+        : failedArtifact({ ...recorded, state }, now, {
             error: outcome.error,
             // The claim set updatedAt, and nothing else changes it while running.
             elapsedMs: now - task.updatedAt,
@@ -1252,7 +1372,8 @@ export class DurableTasks {
            artifactPath=COALESCE(?,artifactPath),
            artifactSha256=COALESCE(?,artifactSha256),
            artifactBytes=COALESCE(?,artifactBytes),
-           artifactVersion=artifactVersion+?
+           artifactVersion=artifactVersion+?,
+           model=COALESCE(?,model), effort=COALESCE(?,effort)
            WHERE id=? AND state='running' AND attempts=? RETURNING *`,
           state,
           now,
@@ -1263,6 +1384,8 @@ export class DurableTasks {
           data ? sha256(data) : null,
           data?.byteLength ?? null,
           data ? 1 : 0,
+          recorded.model,
+          recorded.effort,
           task.id,
           task.attempts,
         );
@@ -1277,13 +1400,13 @@ export class DurableTasks {
     } catch (error) {
       if (wroteArtifact && path) rmSync(path, { force: true });
       if (outcome.kind === "done") {
-        this.settle(task, this.failure(task, error, outcome.text));
+        this.settle(recorded, this.failure(recorded, error, outcome.text));
         return;
       }
       if (!path) throw error;
       // The evidence must not keep a failed attempt running.
       logFailure("Durable task failure artifact failed", error);
-      this.settle(task, outcome, false);
+      this.settle(recorded, outcome, false);
       return;
     }
     if (queuedNotice) runtime.flushTelegramPending?.();
@@ -1350,9 +1473,20 @@ export class DurableTasks {
     if (!this.execution) return task;
     const path = this.artifactFile(task);
     if (existsSync(path)) return task;
-    const data = failedArtifact(task, now, {
-      error: task.lastError ?? "restart",
-    });
+    const admitted =
+      task.runConversationId &&
+      this.store.get(
+        "SELECT 1 FROM requests WHERE conversationId=? AND requestId=?",
+        task.runConversationId,
+        requestIdFor(task),
+      );
+    const data = failedArtifact(
+      admitted ? task : { ...task, model: null },
+      now,
+      {
+        error: task.lastError ?? "restart",
+      },
+    );
     let wroteArtifact = false;
     try {
       return this.store.savepoint("durable_task_restart_artifact", () => {

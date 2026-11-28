@@ -36,6 +36,7 @@ import {
 } from "../src/durable-tasks.js";
 import { loadHarnessConfig } from "../src/harness-config.js";
 import { ASSISTANT_POLICY, Runtime } from "../src/runtime.js";
+import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
 import { Tasks } from "../src/tasks.js";
 
@@ -92,6 +93,10 @@ test("durable tasks round-trip and creation replays keep the original row", asyn
       deadlineAt: null,
       pendingInput: null,
       budgetTurns: 0,
+      model: null,
+      effort: null,
+      modelOverride: null,
+      effortOverride: null,
       artifactPath: null,
       artifactSha256: null,
       artifactBytes: null,
@@ -256,6 +261,8 @@ test("the guarded migration adds creationKey to a table missing that column", as
   assert.equal(tasks.get("1", "old")?.deadlineAt, null);
   assert.equal(tasks.get("1", "old")?.pendingInput, null);
   assert.equal(tasks.get("1", "old")?.budgetTurns, 0);
+  assert.equal(tasks.get("1", "old")?.model, null);
+  assert.equal(tasks.get("1", "old")?.effort, null);
   assertNoArtifact(tasks.get("1", "old")!);
   assert.equal(new DurableTasks(store).get("1", "old")?.creationKey, null);
 });
@@ -389,7 +396,7 @@ type FailureArtifact = {
 
 /** Exact content of a failed run's artifact. */
 function failureArtifactText(
-  task: Pick<DurableTask, "id" | "goal">,
+  task: Pick<DurableTask, "id" | "goal" | "model">,
   artifact: FailureArtifact,
 ) {
   return [
@@ -401,6 +408,7 @@ function failureArtifactText(
     `Attempt: ${artifact.attempt}`,
     `Recorded: ${new Date(artifact.recorded).toISOString()}`,
     `Goal: ${task.goal}`,
+    ...(task.model ? [`Model: ${task.model}`] : []),
     "",
     "---",
     "",
@@ -843,14 +851,17 @@ test("retry waits for nextRun, reuses its execution conversation, and stops at m
     const reason = get().lastError!;
     assert.equal(
       await readFile(join(artifactDir(options.dir, task.id), "1.md"), "utf8"),
-      failureArtifactText(task, {
-        reason,
-        elapsed: "0s",
-        state: "queued",
-        attempt: 1,
-        recorded: epoch,
-        body: NO_RUN_TEXT,
-      }),
+      failureArtifactText(
+        { ...task, model: "faux/faux-1" },
+        {
+          reason,
+          elapsed: "0s",
+          state: "queued",
+          attempt: 1,
+          recorded: epoch,
+          body: NO_RUN_TEXT,
+        },
+      ),
     );
     await assertFailureArtifact(get(), options.dir, 2, {
       reason,
@@ -1039,6 +1050,7 @@ test("success writes a private artifact with the settled answer and records its 
         "Attempt: 1",
         `Finished: ${new Date(epoch).toISOString()}`,
         `Goal: ${task.goal}`,
+        "Model: faux/faux-1",
         "",
         "---",
         "",
@@ -1498,124 +1510,270 @@ test("durable task config defaults absent fields and logs invalid overrides", as
   );
 });
 
-/** Runs one task to review, recording each configure on its run conversation and the model each request used. */
-async function runConfiguredTask(t: TestContext, config: string) {
-  const seen: { model: string; reasoning?: string }[] = [];
-  const { app } = await executionFixture(
-    t,
-    [
-      (_context, options, _state, model) => {
-        seen.push({
-          model: model.id,
-          ...(options?.reasoning ? { reasoning: options.reasoning } : {}),
-        });
-        return fauxAssistantMessage("Inspected the repository.");
-      },
-    ],
-    config,
-    {
-      faux: { models: [{ id: "faux-1" }, { id: "faux-2", reasoning: true }] },
+async function taskModelFixture(t: TestContext, multiple = true) {
+  const seen: { model: string; effort: string | undefined }[] = [];
+  const response: FauxResponseStep = (_transcript, options, _state, model) => {
+    seen.push({
+      model: `${model.provider}/${model.id}`,
+      effort: options?.reasoning,
+    });
+    return fauxAssistantMessage("Inspected the repository.");
+  };
+  const run = await executionFixture(t, [response, response], "", {
+    faux: {
+      provider: "opencode",
+      models: [{ id: "faux-1" }, { id: "glm-5.3", reasoning: true }],
     },
-  );
-  t.after(() => app.close());
-  const configured = new Map<string, unknown[]>();
-  const wrapped = new WeakSet<object>();
-  const conversation = app.conversation.bind(app);
-  t.mock.method(app, "conversation", async (id: string) => {
-    const found = await conversation(id);
-    if (!wrapped.has(found)) {
-      wrapped.add(found);
-      const configure = found.configure.bind(found);
-      found.configure = (change, ctx) => {
-        configured.set(id, [...(configured.get(id) ?? []), change]);
-        return configure(change, ctx);
-      };
-    }
-    return found;
   });
-  const origin = await app.create();
-  const originAgent = await (await conversation(origin)).agent(context);
-  const task = app.durableTasks.create(origin, "Inspect the repository");
-  await app.tasks.tick();
-  await settlementAccess(app.durableTasks).settlement;
-  const done = app.durableTasks.get(origin, task.id)!;
-  assert.equal(done.state, "ready_for_review");
-  const runId = done.runConversationId!;
-  const agent = await (await conversation(runId)).agent(context);
+  t.after(() => run.app.close());
+  const deepseek = fauxProvider({
+    provider: "deepseek",
+    models: [{ id: "deepseek-v4", reasoning: true }],
+  });
+  deepseek.setResponses([response, response]);
+  run.app.models.setProvider(
+    multiple ? deepseek.provider : { ...deepseek.provider, auth: {} },
+  );
+  const origin = await run.app.create();
   return {
-    app,
+    ...run,
+    origin,
     seen,
-    configured: configured.get(runId),
-    agent,
-    originAgent,
-    originAfter: await (await conversation(origin)).agent(context),
+    create: (args: Record<string, string>, taskId = 1) =>
+      callDurableTask(run.app, origin, taskId, {
+        action: "create",
+        goal: "Inspect the repository",
+        ...args,
+      }),
+    runTask: async (id: string) => {
+      await run.app.tasks.tick();
+      await settlementAccess(run.app.durableTasks).settlement;
+      const task = run.app.durableTasks.get(origin, id)!;
+      assert.equal(task.state, "ready_for_review");
+      return task;
+    },
   };
 }
 
-for (const { label, yaml, change, model, effort, request } of [
-  {
-    label: "model and effort",
-    yaml: "{ model: faux-2, effort: medium }",
-    change: {
-      maxTurns: 12,
-      model: { provider: "faux", modelId: "faux-2" },
-      thinkingLevel: "medium",
-    },
-    model: "faux-2",
-    effort: "medium",
-    request: { model: "faux-2", reasoning: "medium" },
-  },
-  {
-    label: "model only",
-    yaml: "{ model: faux-2 }",
-    change: { maxTurns: 12, model: { provider: "faux", modelId: "faux-2" } },
-    model: "faux-2",
-    effort: undefined,
-    request: { model: "faux-2" },
-  },
-  {
-    label: "effort only",
-    yaml: "{ effort: low }",
-    change: { maxTurns: 12, thinkingLevel: "low" },
-    model: "faux-1",
-    effort: "low",
-    request: { model: "faux-1", reasoning: "low" },
-  },
-]) {
-  test(`M1: durable_tasks ${label} configure the run conversation with exactly those values`, async (t) => {
-    const run = await runConfiguredTask(t, `durable_tasks: ${yaml}`);
-    assert.deepEqual(run.configured, [change]);
-    assert.deepEqual(run.agent.model, { provider: "faux", modelId: model });
-    assert.equal(
-      run.agent.thinkingLevel,
-      effort ?? run.app.settings.defaults().effort,
-    );
-    assert.equal(run.agent.maxTurns, 12);
-    assert.deepEqual(run.seen, [request]);
-    // The origin chat keeps its own model and effort.
-    assert.deepEqual(run.originAfter.model, run.originAgent.model);
-    assert.equal(run.originAfter.thinkingLevel, run.originAgent.thinkingLevel);
-    assert.deepEqual(run.originAgent.model, {
-      provider: "faux",
-      modelId: "faux-1",
-    });
-  });
-}
+const schedulerSentence = "O agendador a executa em uma conversa própria.";
 
-test("M1/M3: with durable_tasks model and effort unset, the configure carries only maxTurns and the run keeps the chat defaults", async (t) => {
-  const run = await runConfiguredTask(t, "durable_tasks: { max_turns: 12 }");
-  assert.deepEqual(run.configured, [{ maxTurns: 12 }]);
-  const defaults = run.app.settings.defaults();
-  assert.deepEqual(run.agent.model, {
-    provider: defaults.provider,
-    modelId: defaults.modelId,
+test("M1: an explicit task model and effort are stored, shown, used and recorded", async (t) => {
+  const { app, origin, create, runTask, setTime, seen } =
+    await taskModelFixture(t);
+  const originModel = {
+    provider: "deepseek",
+    modelId: "deepseek-v4",
+    effort: "low",
+  };
+  await app.settings.saveConversation(origin, originModel);
+  const args = { model: "opencode/glm-5.3", effort: "medium" };
+  const created = await create(args);
+  assert.equal(created.isError, false, created.text);
+  const id = createdId(app, origin, created.text);
+  const short = id.slice(0, 8);
+  assert.equal(
+    created.text,
+    `Tarefa ${short} criada, na fila, com opencode/glm-5.3. ${schedulerSentence}`,
+  );
+  const row = app.durableTasks.get(origin, id)!;
+  assert.equal(row.model, args.model);
+  assert.equal(row.effort, args.effort);
+  assert.deepEqual(await create(args), created);
+  for (const changed of [{ model: "deepseek/deepseek-v4" }, { effort: "high" }])
+    assert.equal((await create({ ...args, ...changed })).isError, true);
+  const shown = await callDurableTask(app, origin, 2, { action: "show", id });
+  assert.match(shown.text, /^Modelo: opencode\/glm-5\.3$/m);
+  const listed = await callDurableTask(app, origin, 3, { action: "list" });
+  assert.match(listed.text, /opencode\/glm-5\.3/);
+
+  const done = await runTask(id);
+  assert.deepEqual(seen, [args]);
+  assert.deepEqual(await app.settings.conversation(origin), originModel);
+  assert.equal(done.model, args.model);
+  assert.equal(done.effort, args.effort);
+  assert.match(
+    await readFile(done.artifactPath!, "utf8"),
+    /^Goal: Inspect the repository\nModel: opencode\/glm-5\.3\n\n---$/m,
+  );
+
+  app.durableTasks.reject(origin, id, "Again");
+  await app.settings.saveConversation(origin, {
+    ...originModel,
+    effort: "high",
   });
-  assert.equal(run.agent.thinkingLevel, defaults.effort);
-  assert.equal(run.agent.maxTurns, 12);
-  // Same settings a chat conversation gets, apart from the task's turn budget.
-  assert.deepEqual(run.agent.model, run.originAgent.model);
-  assert.equal(run.agent.thinkingLevel, run.originAgent.thinkingLevel);
-  assert.deepEqual(run.seen, [{ model: defaults.modelId }]);
+  setTime(epoch + 60_000);
+  const retried = await runTask(id);
+  assert.equal(retried.model, args.model);
+  assert.equal(retried.effort, args.effort);
+  assert.deepEqual(seen, [args, args]);
+});
+
+test("a fallback answer records its own model and effort, and a retry still selects the explicit model", async (t) => {
+  const {
+    app: initial,
+    options,
+    setTime,
+  } = await executionFixture(
+    t,
+    [failure, fauxAssistantMessage("Primary answer")],
+    "",
+    { faux: { models: [{ id: "faux-1", reasoning: true }] } },
+  );
+  await initial.close();
+  const backup = fauxProvider({ provider: "backup" });
+  backup.setResponses([fauxAssistantMessage("Fallback answer")]);
+  options.models.setProvider(backup.provider);
+  const app = await Runtime.open({
+    ...options,
+    initialize: (store) =>
+      store.run(
+        "INSERT INTO meta VALUES (?,?)",
+        setupKey("demo"),
+        JSON.stringify({
+          modelId: "faux-1",
+          fallbackModel: { provider: "backup", modelId: "faux-1" },
+        }),
+      ),
+  });
+  t.after(() => app.close());
+  const origin = await app.create();
+  const created = await callDurableTask(app, origin, 1, {
+    action: "create",
+    goal: "Inspect the repository",
+    model: "faux/faux-1",
+    effort: "medium",
+  });
+  assert.equal(created.isError, false, created.text);
+  const id = createdId(app, origin, created.text);
+  const get = () => app.durableTasks.get(origin, id)!;
+  await app.tasks.tick();
+  await settlementAccess(app.durableTasks).settlement;
+  assert.equal(get().state, "ready_for_review");
+  assert.equal(get().model, "backup/faux-1");
+  assert.equal(get().effort, "off");
+  const first = await readFile(get().artifactPath!, "utf8");
+  assert.match(first, /^Model: backup\/faux-1$/m);
+  assert.match(first, /Fallback answer/);
+
+  app.durableTasks.reject(origin, id, "Again");
+  setTime(epoch + 60_000);
+  await app.tasks.tick();
+  await settlementAccess(app.durableTasks).settlement;
+  assert.equal(get().model, "faux/faux-1");
+  assert.equal(get().effort, "medium");
+  const second = await readFile(get().artifactPath!, "utf8");
+  assert.match(second, /^Model: faux\/faux-1$/m);
+  assert.match(second, /Primary answer/);
+});
+
+test("M2: omitting the model inherits the current conversation and names it", async (t) => {
+  const { app, origin, create, runTask, seen } = await taskModelFixture(t);
+  await app.settings.saveConversation(origin, {
+    provider: "deepseek",
+    modelId: "deepseek-v4",
+    effort: "medium",
+  });
+  const created = await create({});
+  assert.equal(created.isError, false, created.text);
+  const id = createdId(app, origin, created.text);
+  assert.equal(
+    created.text,
+    `Tarefa ${id.slice(0, 8)} criada, na fila, com o mesmo modelo desta conversa (deepseek/deepseek-v4).`,
+  );
+  assert.equal(app.durableTasks.get(origin, id)?.model, "deepseek/deepseek-v4");
+  await runTask(id);
+  assert.deepEqual(seen, [{ model: "deepseek/deepseek-v4", effort: "medium" }]);
+});
+
+test("M3: a bare model is refused with two configured providers and leaves no row", async (t) => {
+  const { app, origin, create } = await taskModelFixture(t);
+  const result = await create({ model: "glm-5.3" });
+  assert.deepEqual(app.durableTasks.list(origin), []);
+  assert.deepEqual(result, {
+    isError: true,
+    text: "Tarefa não criada: informe o provedor, porque há dois configurados (opencode, deepseek). Use provedor/modelo.",
+  });
+});
+
+test("M4: an unknown provider is refused, naming configured providers and leaving no row", async (t) => {
+  const { app, origin, create } = await taskModelFixture(t);
+  const result = await create({ model: "outro/glm-5.3" });
+  assert.deepEqual(app.durableTasks.list(origin), []);
+  assert.deepEqual(result, {
+    isError: true,
+    text: 'Tarefa não criada: o provedor "outro" não está configurado. Provedores configurados: opencode, deepseek. Use provedor/modelo.',
+  });
+});
+
+test("M5: a bare model is accepted with one configured provider even if others are registered", async (t) => {
+  const { app, origin, create } = await taskModelFixture(t, false);
+  const refused = await create({ model: "deepseek/deepseek-v4" });
+  assert.equal(refused.isError, true);
+  assert.deepEqual(app.durableTasks.list(origin), []);
+  const created = await create({ model: "glm-5.3" });
+  const id = createdId(app, origin, created.text);
+  assert.equal(created.isError, false, created.text);
+  assert.equal(
+    created.text,
+    `Tarefa ${id.slice(0, 8)} criada, na fila, com opencode/glm-5.3. ${schedulerSentence}`,
+  );
+  assert.equal(app.durableTasks.get(origin, id)?.model, "opencode/glm-5.3");
+});
+
+test("create validates the provider without requiring a catalog match for the model ID", async (t) => {
+  const { app, origin, create } = await taskModelFixture(t);
+  const model = "opencode/namespace/new-model";
+  const created = await create({ model });
+  assert.equal(created.isError, false, created.text);
+  const id = createdId(app, origin, created.text);
+  assert.equal(app.durableTasks.get(origin, id)?.model, model);
+});
+
+test("M7: a legacy task inherits on execution and a retry records the changed model and effort", async (t) => {
+  const { app, origin, runTask, setTime, seen } = await taskModelFixture(t);
+  const id = "legacy-task";
+  app.store.run(
+    `INSERT INTO durable_tasks(id,conversationId,goal,state,createdAt,updatedAt)
+     VALUES (?,?,?,'queued',?,?)`,
+    id,
+    origin,
+    "Inspect the repository",
+    epoch,
+    epoch,
+  );
+  assert.equal(app.durableTasks.get(origin, id)?.model, null);
+  assert.equal(app.durableTasks.get(origin, id)?.effort, null);
+
+  await app.settings.saveConversation(origin, {
+    provider: "opencode",
+    modelId: "glm-5.3",
+    effort: "medium",
+  });
+  const first = await runTask(id);
+  assert.equal(first.model, "opencode/glm-5.3");
+  assert.equal(first.effort, "medium");
+  const firstText = await readFile(first.artifactPath!, "utf8");
+  assert.match(firstText, /^Model: opencode\/glm-5\.3$/m);
+
+  app.durableTasks.reject(origin, id, "Again");
+  await app.settings.saveConversation(origin, {
+    provider: "deepseek",
+    modelId: "deepseek-v4",
+    effort: "low",
+  });
+  setTime(epoch + 60_000);
+  const second = await runTask(id);
+  assert.deepEqual(seen, [
+    { model: first.model, effort: first.effort },
+    { model: "deepseek/deepseek-v4", effort: "low" },
+  ]);
+  assert.equal(second.model, "deepseek/deepseek-v4");
+  assert.equal(second.effort, "low");
+  assert.match(
+    await readFile(second.artifactPath!, "utf8"),
+    /^Model: deepseek\/deepseek-v4$/m,
+  );
+  assert.equal(await readFile(first.artifactPath!, "utf8"), firstText);
 });
 
 test("boot interrupts a running durable task and does not replay or pick it again", async (t) => {
@@ -1818,7 +1976,7 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
     );
     assert.equal(
       listed[0],
-      `${expectedIds[0]!.slice(0, 8)} na fila, há 0s, Goal 20 ${"x".repeat(52)}…`,
+      `${expectedIds[0]!.slice(0, 8)} na fila, há 0s, Goal 20 ${"x".repeat(52)}… · faux/faux-1`,
     );
     assert.match(listed.at(-1)!, /^[a-f0-9]{8} na fila, há 19s, /);
 
@@ -2439,7 +2597,7 @@ test("durable_task create returns one line naming the short id and state", async
   const [task] = app.durableTasks.list(origin);
   assert.equal(
     text,
-    `Tarefa ${task!.id.slice(0, 8)} criada, na fila. O agendador a executa em uma conversa própria. Pode me perguntar como está a qualquer momento.`,
+    `Tarefa ${task!.id.slice(0, 8)} criada, na fila, com o mesmo modelo desta conversa (faux/faux-1).`,
   );
 });
 

@@ -22,6 +22,7 @@ import {
 } from "./outbound.js";
 import { deterministicFailure, PendingJobs } from "./pending-jobs.js";
 import { redactSecretPatterns } from "./config.js";
+import { configuredModelProviderIds } from "./native-providers.js";
 import { readWebKeys, resolveWebKeys } from "./web-config.js";
 import { createWebTools } from "./web-tools.js";
 import { deadlineFailure } from "./mcp-calls.js";
@@ -44,16 +45,25 @@ import {
   BACKGROUND_CONTEXT as context,
   type Context,
 } from "@earendil-works/chord/context";
-import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
+import {
+  clampThinkingLevel,
+  createModels,
+  type MutableModels,
+} from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import {
   fauxProvider,
   fauxAssistantMessage,
 } from "@earendil-works/pi-ai/providers/faux";
 import { Type } from "typebox";
-import type { ImageContent, Message } from "@earendil-works/pi-ai";
+import type {
+  ImageContent,
+  Message,
+  ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   Harness,
@@ -140,6 +150,7 @@ import {
   durableTaskRestartNoticeText,
   durableTaskShowText,
   durableTaskSteeredText,
+  resolveDurableTaskModel,
 } from "./durable-tasks.js";
 import {
   isBlankMessage,
@@ -225,7 +236,7 @@ const POLICY_DEFERRED_NOTE =
 const ASK_USER_POLICY =
   "When a real decision is needed (choose A or B, or approve a draft), call ask_user with the question and at most six short choices, then stop. Do not call it for an ordinary reply. It is not an MCP approval card.";
 /** durable_task is registered on every gateway, so both policy bodies carry this. */
-const DURABLE_TASK_POLICY = `Drive durable tasks from what the user says in ordinary speech. When a request is long, or the user says it can run in the background, call durable_task create with the user's goal instead of doing the work in this turn. When the user asks how a task is going, call durable_task list or show. durable_task show returns the artifact text, so when the user asks for the result, call show and repeat the content in your reply instead of describing the file. When the user says something addressed to a task that is already running, call durable_task steer with their words. When the user accepts a task under review, call durable_task accept with its current artifact version; when they reject it, call durable_task reject with their reason. If you do not know which task or version they mean, call list or show first. Never ask the user to type tool syntax or an argument name, and never tell the user a \`durable_task action=...\` command to paste. When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create up to the ceiling of ${DURABLE_TASK_MAX_TURNS} turns per attempt. The configured budget applies when maxTurns is omitted and defaults to 12 turns per attempt. A durable task runs in a normal conversation with the same tools as the chat that created it, including MCP tools that read files. When the request requires inspecting a repository, call the available tools to read it before relying on facts supplied in the goal. In the artifact, report the exact tool name and returned error for each failed call, or name the tool and explain what happened if it was unavailable, and give those details before claiming the task cannot read or reach something. A durable task may dispatch a code job with writes=true. The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.`;
+const DURABLE_TASK_POLICY = `Drive durable tasks from what the user says in ordinary speech. When a request is long, or the user says it can run in the background, call durable_task create with the user's goal instead of doing the work in this turn. When the user names a model or effort for the task, pass that choice to durable_task create. If the tool asks for the provider, repeat its reply to the user without guessing. When the user asks how a task is going, call durable_task list or show. durable_task show returns the artifact text, so when the user asks for the result, call show and repeat the content in your reply instead of describing the file. When the user says something addressed to a task that is already running, call durable_task steer with their words. When the user accepts a task under review, call durable_task accept with its current artifact version; when they reject it, call durable_task reject with their reason. If you do not know which task or version they mean, call list or show first. Never ask the user to type tool syntax or an argument name, and never tell the user a \`durable_task action=...\` command to paste. When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create up to the ceiling of ${DURABLE_TASK_MAX_TURNS} turns per attempt. The configured budget applies when maxTurns is omitted and defaults to 12 turns per attempt. A durable task runs in a normal conversation with the same tools as the chat that created it, including MCP tools that read files. When the request requires inspecting a repository, call the available tools to read it before relying on facts supplied in the goal. In the artifact, report the exact tool name and returned error for each failed call, or name the tool and explain what happened if it was unavailable, and give those details before claiming the task cannot read or reach something. A durable task may dispatch a code job with writes=true. The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.`;
 const POLICY_BODY = `${ASSISTANT_POLICY_BASE} ${DURABLE_TASK_POLICY}`;
 /** Same paragraph the policy section has always used when every MCP tool is direct. */
 export const ASSISTANT_POLICY = `${POLICY_BODY} ${ASK_USER_POLICY}`;
@@ -451,6 +462,12 @@ function conversationTitle(value: unknown, limit = 100) {
     );
   return value.trim();
 }
+export type AssistantOutput = {
+  text: string;
+  model?: string;
+  effort?: ModelThinkingLevel;
+};
+
 export class Runtime {
   readonly turnReceipts: TurnReceipts;
   readonly store: Store;
@@ -1006,6 +1023,17 @@ export class Runtime {
                     description: `Optional for create: model tool turns each attempt of this task may use, from 1 to ${DURABLE_TASK_MAX_TURNS}, the per-task ceiling. Omitted, each attempt uses ${harnessConfig.durableTasks.maxTurns}.`,
                   }),
                 ),
+                model: Type.Optional(
+                  Type.String({
+                    description:
+                      "Optional for create: requested provider/model. A bare model ID is allowed with one configured provider. Omitted, the task inherits this conversation's model.",
+                  }),
+                ),
+                effort: Type.Optional(
+                  Type.String({
+                    description: `Optional for create: requested reasoning effort (${MODEL_THINKING_LEVELS.join(", ")}). Omitted, inherits this conversation's effort.`,
+                  }),
+                ),
                 id: Type.Optional(
                   Type.String({
                     description:
@@ -1042,13 +1070,39 @@ export class Runtime {
                   switch (args.action) {
                     case "create": {
                       const goal = args.goal ?? "";
+                      const model =
+                        args.model === undefined
+                          ? undefined
+                          : resolveDurableTaskModel(
+                              args.model,
+                              await configuredModelProviderIds(app!.models),
+                            );
+                      const effort = MODEL_THINKING_LEVELS.find(
+                        (level) => level === args.effort,
+                      );
+                      if (args.effort !== undefined && effort === undefined)
+                        throw new DurableTaskError(
+                          `Tarefa não criada: use um nível de esforço válido (${MODEL_THINKING_LEVELS.join(", ")}).`,
+                        );
+                      const origin =
+                        await app!.settings.conversation(conversationId);
+                      const originModel = `${origin.provider}/${origin.modelId}`;
                       text = durableTaskCreatedText(
                         tasks.create(
                           conversationId,
                           goal,
                           `chat:${conversationId}:${api.taskId}:${hash(goal)}`,
                           args.maxTurns,
+                          {
+                            model,
+                            effort,
+                            inherited: {
+                              model: originModel,
+                              effort: origin.effort,
+                            },
+                          },
                         ),
+                        originModel,
                       );
                       break;
                     }
@@ -3408,11 +3462,46 @@ export class Runtime {
         : "";
     return raw.trim();
   }
+  private assistantOutputFromEntry(
+    entry: { model?: readonly unknown[] } | undefined,
+  ): AssistantOutput {
+    const text = this.assistantTextFromEntry(entry);
+    const message = entry?.model?.[0] as Message | undefined;
+    if (message?.role !== "assistant" || !message.provider || !message.model)
+      return { text };
+    const model = this.models.getModel(message.provider, message.model);
+    const level = message.thinkingLevel;
+    return {
+      text,
+      model: `${message.provider}/${message.model}`,
+      ...(level === undefined
+        ? {}
+        : { effort: model ? clampThinkingLevel(model, level) : level }),
+    };
+  }
   /** Read the assistant text at the settled answer's entry ID. */
   async readAssistantAnswer(
     conversation: Awaited<ReturnType<Runtime["conversation"]>>,
     answer: EntryId,
     callContext: Context = context,
+  ) {
+    return this.assistantTextFromEntry(
+      await this.assistantAnswerEntry(conversation, answer, callContext),
+    );
+  }
+  async readAssistantOutput(
+    conversation: Awaited<ReturnType<Runtime["conversation"]>>,
+    answer: EntryId,
+    callContext: Context = context,
+  ) {
+    return this.assistantOutputFromEntry(
+      await this.assistantAnswerEntry(conversation, answer, callContext),
+    );
+  }
+  private async assistantAnswerEntry(
+    conversation: Awaited<ReturnType<Runtime["conversation"]>>,
+    answer: EntryId,
+    callContext: Context,
   ) {
     const entries = await conversation.entries(
       { minEntryId: answer, maxEntryId: answer },
@@ -3420,20 +3509,19 @@ export class Runtime {
       undefined,
       callContext,
     );
-    return this.assistantTextFromEntry(
-      entries.items.find((entry) => entry.id === answer),
-    );
+    return entries.items.find((entry) => entry.id === answer);
   }
   /**
    * Assistant text of the entries from `from` on, oldest first, one paragraph
    * per entry. Tool calls, tool results and inputs are left out.
    */
-  async readRunText(
+  async readRunOutput(
     conversation: Awaited<ReturnType<Runtime["conversation"]>>,
     from: EntryId,
     callContext: Context = context,
   ) {
     const texts: string[] = [];
+    let latest: AssistantOutput | undefined;
     let cursor: Cursor | undefined;
     do {
       const page = await conversation.entries(
@@ -3443,12 +3531,15 @@ export class Runtime {
         callContext,
       );
       for (const entry of page.items) {
-        const text = this.assistantTextFromEntry(entry);
-        if (text) texts.push(text);
+        const output = this.assistantOutputFromEntry(entry);
+        if (output.text) {
+          texts.push(output.text);
+          latest = output;
+        }
       }
       cursor = page.next;
     } while (cursor);
-    return texts.join("\n\n");
+    return { ...latest, text: texts.join("\n\n") };
   }
   /** Read only the assistant entry associated with this request in a shared conversation. */
   private async taskTurnAnswer(
