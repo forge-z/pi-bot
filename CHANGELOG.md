@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated vulnerable transitive dependencies (`zod`, `body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `minimatch`); `npm audit` now reports none.
 - Instabox code tasks reject `.` and `..` repository segments and branch names that could be read as git options or refspecs, both in the bot and in `run-job.sh`.
+- `sandbox_code_task` write access is now scoped. `writes=true` alone grants push only; a pull request or a comment must be requested with `allow: { pr: true }` or `allow: { comment: true }`. The approval card lists the granted operations (`permite somente: …`), the job prompt ends with the same list and forbids the rest, and an incoherent grant (`push: false`, an unknown scope, `allow` without `writes=true`) is refused. `run-job.sh` opens a pull request only when `allow.pr` is true; reinstall it on the machine for that to take effect. The agent's own `git`/`gh` calls are still governed only by the prompt.
 
 ### Changed
 

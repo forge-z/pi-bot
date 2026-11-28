@@ -67,6 +67,9 @@ REPO=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"u
 AGENT=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.agent||"");' "$JOB_DIR/request.json")
 BRANCH=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.branch||"");' "$JOB_DIR/request.json")
 PROMPT=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.prompt||"");' "$JOB_DIR/request.json")
+# O runner só abre PR quando a aprovação concedeu allow.pr. Sem allow (bot antigo), não abre.
+# Isto controla só o PR deste script; o agente roda com as credenciais da máquina.
+ALLOW_PR=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.allow && r.allow.pr === true ? "1" : "");' "$JOB_DIR/request.json")
 
 if [ -z "$REPO" ]; then
   fail "Missing repo field in request.json"
@@ -140,14 +143,16 @@ if [ -n "$(git -C "$WORK_DIR" status --porcelain)" ]; then
   git -C "$WORK_DIR" commit -m "$COMMIT_MSG" >> "$JOB_DIR/git.log" 2>&1 || true
 fi
 
-# Se a branch local estiver à frente da origin, faz push normal e cria PR
+# Se a branch local estiver à frente da origin, faz push normal; cria PR só com allow.pr
 LOCAL_REV=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || true)
 REMOTE_REV=$(git -C "$WORK_DIR" rev-parse "origin/$BRANCH" 2>/dev/null || true)
 
 if [ "$LOCAL_REV" != "$REMOTE_REV" ] && [ -n "$LOCAL_REV" ]; then
   running push
   git -C "$WORK_DIR" push -u origin "$BRANCH" >> "$JOB_DIR/git.log" 2>&1 || fail "Failed to push branch $BRANCH to origin"
-  PR_URL=$(cd "$WORK_DIR" && gh pr create --fill --head "$BRANCH" 2>> "$JOB_DIR/git.log" || gh pr view --json url -q .url 2>> "$JOB_DIR/git.log" || true)
+  if [ "$ALLOW_PR" = "1" ]; then
+    PR_URL=$(cd "$WORK_DIR" && gh pr create --fill --head "$BRANCH" 2>> "$JOB_DIR/git.log" || gh pr view --json url -q .url 2>> "$JOB_DIR/git.log" || true)
+  fi
 fi
 
 # Grava status final DONE com JSON.stringify via node de forma atômica

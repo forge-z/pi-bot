@@ -345,7 +345,7 @@ test("writes=true waits for approval and dispatches only after accept", async ()
     const message = payload.elicitation.message;
     assert.equal(
       message,
-      "Code task with write access\nrepo: example/app\nagent: agy\nbranch: feature/x\nprompt: abra um PR [link] com o parser",
+      "Code task with write access\npermite somente: push do branch\nrepo: example/app\nagent: agy\nbranch: feature/x\nprompt: abra um PR [link] com o parser",
     );
     assert.match(message, /example\/app/);
     assert.match(message, /agy/);
@@ -384,7 +384,14 @@ test("writes=true waits for approval and dispatches only after accept", async ()
       prompt: string;
       writes: boolean;
     };
-    assert.equal(body.prompt, prompt);
+    assert.equal(
+      body.prompt,
+      scopedPrompt(
+        prompt,
+        "push the job branch",
+        "open a pull request, post comments on GitHub",
+      ),
+    );
     assert.equal(body.writes, true);
     const row = f.app.store.get<{ run_id: string; tool: string }>(
       "SELECT run_id, tool FROM pending_jobs WHERE conversation_id=?",
@@ -460,7 +467,7 @@ test("a durable write job queues the approval card and result in the task's orig
     assert.equal(launched(f.calls).length, 0);
     const [interaction] = f.app.mcpCalls!.interactions(origin);
     assert.ok(interaction);
-    const preview = `${prefix}Code task with write access\nrepo: example/app\nagent: pi\nbranch: (job default)\nprompt: Run job`;
+    const preview = `${prefix}Code task with write access\npermite somente: push do branch\nrepo: example/app\nagent: pi\nbranch: (job default)\nprompt: Run job`;
     assert.equal(JSON.parse(interaction.payload).elicitation.message, preview);
     queueMcpApprovals(f.app);
     const card = f.app.store.get<Delivery>(
@@ -546,7 +553,12 @@ test("a write role keeps the approval flow and sends its instructions with the j
     ) as { input: { stdin: string } };
     assert.deepEqual(JSON.parse(execInput.input.stdin), {
       ...args,
-      prompt: "Fix the parser.\n\nKeep the patch focused.",
+      allow: { push: true, pr: false, comment: false },
+      prompt: scopedPrompt(
+        "Fix the parser.\n\nKeep the patch focused.",
+        "push the job branch",
+        "open a pull request, post comments on GitHub",
+      ),
     });
     const agent = await (await f.app.conversation(convId)).agent(context);
     const listed = agent.tools.find((item) => item.name === tool.name);
@@ -1027,6 +1039,252 @@ test("a configured sandbox task is on the model tool list and the prompt forbids
     assert.match(listed.description ?? "", /Do not use it for read-only tasks/);
     const prompt = await sectionText(f.app, "long-task");
     assert.equal(prompt, steer);
+  } finally {
+    await f.close();
+  }
+});
+
+// Write scopes. The card line is the owner's view of what the job may do; the prompt
+// block is the job's view of the same grant. `run-job.sh` opens a PR only with allow.pr.
+const SCOPE_CARD = {
+  push: "permite somente: push do branch",
+  pushPr: "permite somente: push do branch, abrir pull request",
+  all: "permite somente: push do branch, abrir pull request, comentar no GitHub",
+};
+const OTHER_WRITES =
+  "Every other write is forbidden too: merging, closing, labeling, releases, tags, and pushes to any other branch.";
+function scopedPrompt(prompt: string, granted: string, forbidden?: string) {
+  return [
+    prompt,
+    "",
+    `Write access for this job, and nothing more: ${granted}.`,
+    ...(forbidden ? [`Forbidden, even if asked above: ${forbidden}.`] : []),
+    OTHER_WRITES,
+  ].join("\n");
+}
+/** Today's card with the one scope line inserted after the header. */
+function withScopeLine(card: string, line: string) {
+  const [header, ...rest] = card.split("\n");
+  return [header, line, ...rest].join("\n");
+}
+
+async function scopedJob(
+  allow: Record<string, unknown> | undefined,
+  prompt = "Adicione um teste. Não abra PR.",
+) {
+  const f = await createFixture();
+  const convId = await f.app.create("Scoped write");
+  const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+  const pending = await tool.execute(
+    {
+      repo: "example/app",
+      agent: "claude",
+      prompt,
+      writes: true,
+      ...(allow ? { allow } : {}),
+    },
+    { conversationId: convId } as unknown as ToolExecutionApi,
+    context,
+  );
+  const interaction = f.app.mcpCalls!.interactions(convId)[0];
+  const card = interaction
+    ? (
+        JSON.parse(interaction.payload) as {
+          elicitation: { message: string };
+        }
+      ).elicitation.message
+    : undefined;
+  const dispatch = async () => {
+    assert.equal(
+      JSON.parse(await approveJob(f.app, convId)).status,
+      "dispatched",
+    );
+    const execInput = JSON.parse(
+      /machines\.exec\((\{.*\})\)/.exec(launched(f.calls).at(-1) ?? "")?.[1] ??
+        "null",
+    ) as { input: { stdin: string } };
+    return JSON.parse(execInput.input.stdin) as {
+      prompt: string;
+      writes: boolean;
+      allow?: unknown;
+    };
+  };
+  return { f, convId, pending, card, dispatch };
+}
+
+test("S1: writes=true alone grants push only; the card and the prompt say so", async () => {
+  const prompt = "Adicione um teste. Não abra PR.";
+  const job = await scopedJob(undefined, prompt);
+  try {
+    assert.equal(JSON.parse(getText(job.pending)).status, "approval_pending");
+    assert.equal(
+      job.card,
+      [
+        "Code task with write access",
+        SCOPE_CARD.push,
+        "repo: example/app",
+        "agent: claude",
+        "branch: (job default)",
+        `prompt: ${prompt}`,
+      ].join("\n"),
+    );
+    assert.doesNotMatch(job.card!.split("\n")[1]!, /pull request|coment/);
+    const body = await job.dispatch();
+    assert.equal(body.writes, true);
+    assert.deepEqual(body.allow, { push: true, pr: false, comment: false });
+    assert.equal(
+      body.prompt,
+      scopedPrompt(
+        prompt,
+        "push the job branch",
+        "open a pull request, post comments on GitHub",
+      ),
+    );
+  } finally {
+    await job.f.close();
+  }
+});
+
+test("S2: allow.pr grants push and a pull request and still forbids comments", async () => {
+  for (const allow of [
+    { pr: true },
+    { push: true, pr: true, comment: false },
+  ]) {
+    const job = await scopedJob(allow, "Abra um PR com o teste.");
+    try {
+      assert.equal(job.card!.split("\n")[1], SCOPE_CARD.pushPr);
+      const body = await job.dispatch();
+      assert.deepEqual(body.allow, { push: true, pr: true, comment: false });
+      assert.equal(
+        body.prompt,
+        scopedPrompt(
+          "Abra um PR com o teste.",
+          "push the job branch, open a pull request",
+          "post comments on GitHub",
+        ),
+      );
+    } finally {
+      await job.f.close();
+    }
+  }
+});
+
+test("every scope granted lists all three and has no per-scope prohibition", async () => {
+  const job = await scopedJob({ pr: true, comment: true }, "Abra e comente.");
+  try {
+    assert.equal(job.card!.split("\n")[1], SCOPE_CARD.all);
+    const body = await job.dispatch();
+    assert.deepEqual(body.allow, { push: true, pr: true, comment: true });
+    assert.equal(
+      body.prompt,
+      scopedPrompt(
+        "Abra e comente.",
+        "push the job branch, open a pull request, post comments on GitHub",
+      ),
+    );
+  } finally {
+    await job.f.close();
+  }
+});
+
+test("S3: incoherent or unknown scopes are refused with the reason and nothing is queued", async () => {
+  for (const [allow, reason] of [
+    [
+      { push: false, comment: true },
+      "allow.comment requires allow.push: the runner pushes the job branch whenever the job commits, so a grant without push would not describe what runs.",
+    ],
+    [
+      { push: false, pr: true },
+      "allow.pr requires allow.push: a pull request is opened from the pushed job branch.",
+    ],
+    [
+      { push: false },
+      "allow.push=false is refused: the runner pushes the job branch whenever the job commits, so writes=true always includes push.",
+    ],
+    [
+      { merge: true },
+      'Unknown write scope "merge" in allow. Known scopes: push, pr, comment.',
+    ],
+    [{ pr: "yes" }, "allow.pr must be true or false."],
+  ] as const) {
+    const job = await scopedJob(allow as Record<string, unknown>);
+    try {
+      assert.equal(job.pending.isError, true, getText(job.pending));
+      assert.equal(getText(job.pending), reason);
+      assert.equal(job.f.app.mcpCalls!.interactions(job.convId).length, 0);
+      assert.equal(job.f.calls.length, 0);
+      assert.equal(jobCount(job.f.app, job.convId), 0);
+    } finally {
+      await job.f.close();
+    }
+  }
+});
+
+test("S4: the read-only path has no approval, no scopes and the same payload", async () => {
+  const f = await createFixture({}, FREESTYLE_CONFIG);
+  try {
+    const convId = await f.app.create("Read-only scopes");
+    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+    const api = { conversationId: convId } as unknown as ToolExecutionApi;
+    const res = await tool.execute({ task: "revise" }, api, context);
+    assert.equal(JSON.parse(getText(res)).status, "dispatched");
+    assert.deepEqual(f.calls[0]?.args, {
+      task: JSON.stringify({ task: "revise", writes: false }),
+    });
+    assert.equal(f.app.mcpCalls!.interactions(convId).length, 0);
+    const refused = await tool.execute(
+      { task: "revise", allow: { pr: true } },
+      api,
+      context,
+    );
+    assert.equal(refused.isError, true);
+    assert.equal(
+      getText(refused),
+      "allow requires writes=true: a read-only task has no write operations to grant.",
+    );
+    assert.equal(f.calls.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("S5: a writes-only caller gets today's card plus exactly the scope line", async () => {
+  const f = await createFixture();
+  try {
+    const convId = await f.app.create("Legacy caller");
+    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+    await tool.execute(
+      {
+        repo: "example/app",
+        agent: "agy",
+        prompt: "abra um PR https://example.test/secret com o parser",
+        branch: "feature/x",
+        writes: true,
+      },
+      { conversationId: convId } as unknown as ToolExecutionApi,
+      context,
+    );
+    const today =
+      "Code task with write access\nrepo: example/app\nagent: agy\nbranch: feature/x\nprompt: abra um PR [link] com o parser";
+    assert.equal(
+      JSON.parse(f.app.mcpCalls!.interactions(convId)[0]!.payload).elicitation
+        .message,
+      withScopeLine(today, SCOPE_CARD.push),
+    );
+    const agent = await (await f.app.conversation(convId)).agent(context);
+    const listed = agent.tools.find((item) => item.name === tool.name);
+    assert.partialDeepStrictEqual(listed?.parameters, {
+      properties: {
+        allow: {
+          type: "object",
+          properties: {
+            push: { type: "boolean" },
+            pr: { type: "boolean" },
+            comment: { type: "boolean" },
+          },
+        },
+      },
+    });
   } finally {
     await f.close();
   }
