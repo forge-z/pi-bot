@@ -26,6 +26,7 @@ import { logFailure } from "./log.js";
 import { elapsedText, formatDayClock } from "./pending-jobs.js";
 import { settleFailureReason, type Runtime } from "./runtime.js";
 import { hash, type Store } from "./store.js";
+import { wrapUntrustedToolResult } from "./untrusted.js";
 
 export const DURABLE_TASK_GOAL_MAX = 4000;
 export const DURABLE_TASK_REJECTION_REASON_MAX = 200;
@@ -56,6 +57,7 @@ const COLUMNS = {
   maxAttempts: "INTEGER NOT NULL DEFAULT 3",
   nextRun: "INTEGER",
   deadlineAt: "INTEGER",
+  pendingInput: "TEXT",
   budgetTurns: "INTEGER NOT NULL DEFAULT 0",
   artifactPath: "TEXT",
   artifactSha256: "TEXT",
@@ -327,6 +329,7 @@ export interface DurableTask {
   maxAttempts: number;
   nextRun: number | null;
   deadlineAt: number | null;
+  pendingInput: string | null;
   budgetTurns: number;
   artifactPath: string | null;
   artifactSha256: string | null;
@@ -337,6 +340,7 @@ export interface DurableTask {
 export class DurableTasks {
   private shutdown = new AbortController();
   private settlement?: Promise<void>;
+  private activeRun?: { taskId: string; conversation: Conversation };
 
   constructor(
     private store: Store,
@@ -651,6 +655,33 @@ export class DurableTasks {
     throw new DurableTaskError("Durable task changed during review");
   }
 
+  receiveJobResult(id: string, text: string) {
+    if (!this.execution) return;
+    const now = this.clock();
+    const input = text.slice(0, DURABLE_TASK_GOAL_MAX);
+    // Time spent waiting for the external job does not spend the next run's budget.
+    const requeued = this.store.run(
+      `UPDATE durable_tasks SET state='queued', pendingInput=?, nextRun=?, updatedAt=?, deadlineAt=?
+       WHERE id=? AND state='running'`,
+      input,
+      now,
+      now,
+      Math.min(
+        now + this.execution.config.wallClockMs,
+        Number.MAX_SAFE_INTEGER,
+      ),
+      id,
+    );
+    if (requeued.changes) return;
+    // If another completion already queued a result, keep only the latest input.
+    this.store.run(
+      `UPDATE durable_tasks SET pendingInput=?
+       WHERE id=? AND state='queued' AND pendingInput IS NOT NULL`,
+      input,
+      id,
+    );
+  }
+
   /**
    * Prunes first, then claims. The prune is synchronous and never throws, so it
    * cannot delay or fail the claim; running it ahead of the settlement guard
@@ -660,22 +691,41 @@ export class DurableTasks {
   async tick(): Promise<DurableTaskPruneResult | undefined> {
     if (!this.execution || this.shutdown.signal.aborted) return;
     const pruned = this.prune();
-    if (this.settlement || this.store.credentialMutation) return pruned;
+    if (this.store.credentialMutation) return pruned;
+    if (this.settlement) {
+      const { taskId, conversation } = this.activeRun!;
+      if (
+        !this.store.get(
+          "SELECT 1 FROM durable_tasks WHERE id=? AND state='queued' AND pendingInput IS NOT NULL",
+          taskId,
+        )
+      )
+        return pruned;
+      // The result superseded this attempt. Free its private conversation for
+      // the next claim even if the old submission is still waiting.
+      const settlement = this.settlement;
+      await conversation.abort(withAbortSignal(this.shutdown.signal, context), {
+        background: true,
+      });
+      await settlement;
+    }
     const { runtime, config } = this.execution;
     await runtime.withProviderAdmission(async () => {
       const now = this.clock();
-      const task = this.store.get<Attempt>(
-        `UPDATE durable_tasks
-         SET state='running', attempts=attempts+1, updatedAt=?, deadlineAt=?
-         WHERE state='queued' AND rowid=(
-           SELECT rowid FROM durable_tasks
+      const task = this.store.get<Attempt & { claimedInput: string | null }>(
+        `WITH candidate AS MATERIALIZED (
+           SELECT rowid, pendingInput FROM durable_tasks
            WHERE state='queued' AND (nextRun IS NULL OR nextRun<=?)
            ORDER BY COALESCE(nextRun, createdAt), rowid LIMIT 1
-         ) AND NOT EXISTS (SELECT 1 FROM durable_tasks WHERE state='running')
-         RETURNING *`,
+         )
+         UPDATE durable_tasks
+         SET state='running', attempts=attempts+1, updatedAt=?, deadlineAt=?, pendingInput=NULL
+         WHERE state='queued' AND rowid=(SELECT rowid FROM candidate)
+           AND NOT EXISTS (SELECT 1 FROM durable_tasks WHERE state='running')
+         RETURNING *, (SELECT pendingInput FROM candidate) AS claimedInput`,
+        now,
         now,
         Math.min(now + config.wallClockMs, Number.MAX_SAFE_INTEGER),
-        now,
       );
       if (!task) return;
       try {
@@ -712,15 +762,19 @@ export class DurableTasks {
         const { submissionId } = await runtime.submit(
           runId,
           requestIdFor(task),
-          task.goal,
+          task.claimedInput === null
+            ? task.goal
+            : `${task.goal}\n\nResult of the job you dispatched:\n${wrapUntrustedToolResult("dispatched job", task.claimedInput)}`,
           "task",
           null,
         );
+        this.activeRun = { taskId: task.id, conversation };
         this.settlement = this.watch(task, conversation, submissionId, runtime)
           .catch((error: unknown) =>
             logFailure("Durable task settlement failed", error),
           )
           .finally(() => {
+            this.activeRun = undefined;
             this.settlement = undefined;
           });
       } catch (error) {

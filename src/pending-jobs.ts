@@ -2594,8 +2594,9 @@ export class PendingJobs {
       delivered_at: number | null;
       outcome: string | null;
       run_id: string | null;
+      origin_source: string | null;
     }>(
-      "SELECT delivered_at,outcome,run_id FROM pending_jobs WHERE id=?",
+      "SELECT delivered_at,outcome,run_id,origin_source FROM pending_jobs WHERE id=?",
       row.id,
     );
     if (!current || current.delivered_at) return false;
@@ -2661,27 +2662,34 @@ export class PendingJobs {
           : delivery === "sent"
             ? "delivered"
             : "silent");
-      if (
+      const keepError =
         finalOutcome === "input_invalid" ||
         finalOutcome === "missing_account" ||
         finalOutcome === "ambiguous_account" ||
         finalOutcome === "expired" ||
         finalOutcome === "failed" ||
-        finalOutcome === "cancelled"
-      )
-        this.app.store.run(
-          "UPDATE pending_jobs SET delivered_at=?,outcome=? WHERE id=?",
+        finalOutcome === "cancelled";
+      this.app.store.savepoint("pending_job_delivery", () => {
+        const closed = this.app.store.run(
+          `UPDATE pending_jobs SET delivered_at=?,outcome=?,
+             last_error=CASE WHEN ? THEN last_error ELSE NULL END
+           WHERE id=? AND delivered_at IS NULL`,
           now,
           finalOutcome,
+          keepError ? 1 : 0,
           row.id,
         );
-      else
-        this.app.store.run(
-          "UPDATE pending_jobs SET delivered_at=?,outcome=?,last_error=NULL WHERE id=?",
-          now,
-          finalOutcome,
-          row.id,
-        );
+        const origin = current.origin_source;
+        if (
+          closed.changes &&
+          delivery === "sent" &&
+          origin?.startsWith(DURABLE_TASK_ORIGIN)
+        )
+          this.app.durableTasks.receiveJobResult(
+            origin.slice(DURABLE_TASK_ORIGIN.length),
+            resultText === undefined ? prompt : shown,
+          );
+      });
       console.info(
         `jobs_poller: terminal outcome=${finalOutcome} job=${row.id} run_id=${deliveryRow.run_id ?? "unknown"}`,
       );
