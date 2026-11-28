@@ -151,8 +151,9 @@ The additive columns in `durable_tasks` describe the latest recorded artifact.
 
 The version starts at zero and increases by one when the matching running
 attempt records an artifact. Attempt numbers determine filenames. A later
-successful attempt leaves earlier files untouched. `show` returns the four
-fields when an artifact exists, and `list` marks those rows with `hasArtifact`.
+successful attempt leaves earlier files untouched. When an artifact exists,
+`show` reports its version, size and path, then up to 4,000 characters of its
+content. `list` does not mark tasks that have an artifact.
 
 Use `accept` with the task `id` and current `artifactVersion` to mark the task
 `done` and keep its artifact. Acceptance applies to that exact artifact
@@ -180,9 +181,9 @@ run it was sent to did not survive the restart.
 
 On success, terminal failure, or a budget stop, the bot queues one short
 notice to the origin's channel without starting a model turn. It includes
-the task ID, up to 80 characters of the goal, and the resulting state. A
-success notice includes the artifact version, path, size, and how to accept
-that version. The answer stays in the artifact file.
+the short task ID and the resulting state, but not the goal or the path. A
+success notice adds the artifact version and size and how to accept or reject
+it; an interrupted notice adds the reason. The answer stays in the artifact file.
 The `requests` ledger deduplicates notices by task ID and artifact version
 for success or terminal state otherwise. Its `done` status keeps the notice
 out of model-request recovery on startup.

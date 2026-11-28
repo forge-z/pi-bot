@@ -10,7 +10,7 @@ While the feature is on, the system prompt has one fixed rule. The model uses `s
 
 Example request: "compare three public RSS readers and tell me which one has the best OPML import". The model may send one task per reader to `subagent` and write the comparison itself from the three answers.
 
-The tool takes either `task` (one text) or `tasks` (a list of `{ "task": "..." }`, up to `max_parallel`). The tasks of one call run at the same time. Answers come back in order, as `## Task 1`, `## Task 2`, and so on. A task that fails does not drop the others: it shows as `[tarefa 2 sem resposta: turn_limit]`, for example. Each answer is cut at about 6000 characters.
+The tool takes either `task` (one text) or `tasks` (a list of `{ "task": "..." }`, up to `max_parallel`). The tasks of one call run at the same time. Answers come back in order, as `## Task 1`, `## Task 2`, and so on. A task that fails does not drop the others: it shows as `[task 2 returned no answer: turn_limit]`, for example. Each answer is cut at about 6000 characters.
 
 ## Configuration
 
@@ -51,7 +51,7 @@ A child is recorded in the durable history with its parent's tool call as owner.
 
 The child's tokens are recorded in the child's own ledger. The tool result never carries usage, so nothing is counted twice.
 
-- `/status` shows `Usage: 12,345 tokens · $0.0123 · subagentes: 4,000 tokens · $0.0040` when the topic has run subagents. Without them, the line is unchanged.
+- `/status` shows `Usage: 12,345 tokens · $0.0123 · subagents: 4,000 tokens · $0.0040` when the topic has run subagents. Without them, the line is unchanged.
 - `conversation_usage` keeps its own figures for the conversation and adds `subagents` (`conversations`, `tokens`, `cacheHitRate`, `usd`) and `withSubagents` (the sum) only when there are children.
 
 ## Measuring whether it helps

@@ -199,8 +199,8 @@ In `npm run setup`, select **Web search** to choose a primary and optional fallb
 
 ```yaml
 web:
-  search: [exa, firecrawl]
-  extract: [exa, firecrawl]
+  search: [exa, context]
+  extract: [exa, context]
 ```
 
 | Provider  | Search | Extract | API key override      |
