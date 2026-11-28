@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { bindChannelChat } from "../src/channel.js";
 import { commandJob, Commands } from "../src/commands.js";
+import { DurableTasks } from "../src/durable-tasks.js";
 import { Store } from "../src/store.js";
 import {
   deterministicFailure,
@@ -188,6 +189,7 @@ async function fixture(
   };
   let jobs = new PendingJobs(app as unknown as Runtime, env);
   return {
+    dir,
     get store() {
       return store;
     },
@@ -258,6 +260,127 @@ test("a finished job wakes one turn, even when the dispatch returned no id", asy
   } finally {
     await f.close();
   }
+});
+
+async function taskJobFixture() {
+  const f = await fixture([], [], {
+    INSTABOX_MACHINE_ID: "machine-123",
+    INSTABOX_ACCOUNT_ID: "acc-test",
+  });
+  const now = 1_800_000_000_000;
+  const tasks = new DurableTasks(f.store, () => now, {
+    runtime: f.app as unknown as Runtime,
+    config: { wallClockMs: 900_000, maxTurns: 12 },
+    dir: f.dir,
+  });
+  Object.assign(f.app, { durableTasks: tasks });
+  const conversationId = "7";
+  const task = tasks.create(conversationId, "Fix the parser");
+  f.store.run(
+    "UPDATE durable_tasks SET state='running',attempts=2,maxAttempts=5,deadlineAt=? WHERE id=?",
+    now + 5,
+    task.id,
+  );
+  return {
+    ...f,
+    task,
+    now,
+    getTask: () => tasks.get(conversationId, task.id),
+    complete: async (runId: string, result: string, taskId?: string) => {
+      assert.equal(
+        f.jobs.registerKnown(
+          conversationId,
+          "internal.instabox.codeTask",
+          runId,
+          undefined,
+          undefined,
+          taskId,
+        ),
+        true,
+      );
+      f.setObserved({
+        path: `/data/home/jobs/${runId}/status.json`,
+        type: "file",
+        content: JSON.stringify({ status: "done", result }),
+      });
+      await f.jobs.tick();
+      f.jobs.leaveJobTurn(conversationId);
+    },
+  };
+}
+
+test("a terminal delivery requeues its running task with a bounded result and fresh deadline", async (t) => {
+  const f = await taskJobFixture();
+  t.after(f.close);
+  const result = "x".repeat(4100);
+  await f.complete("cj-first", result, f.task.id);
+  assert.equal(f.submissions.length, 1);
+  assert.equal(f.submissions[0]?.conversationId, f.task.conversationId);
+  assert.match(f.submissions[0]!.text, /x{4100}/);
+  const task = f.getTask()!;
+  assert.equal(task.state, "queued");
+  assert.equal(task.pendingInput, '"' + "x".repeat(3999));
+  assert.equal(task.nextRun, f.now);
+  assert.equal(task.deadlineAt, f.now + 900_000);
+  assert.equal(task.attempts, 2);
+  assert.equal(task.maxAttempts, 5);
+});
+
+test("a second terminal delivery overwrites the queued result without requeuing again", async (t) => {
+  const f = await taskJobFixture();
+  t.after(f.close);
+  await f.complete("cj-first", "first result", f.task.id);
+  assert.equal(f.getTask()?.pendingInput, '"first result"');
+  const nextRun = f.now - 10;
+  const deadlineAt = f.now + 30;
+  f.store.run(
+    "UPDATE durable_tasks SET nextRun=?,deadlineAt=? WHERE id=?",
+    nextRun,
+    deadlineAt,
+    f.task.id,
+  );
+  await f.complete("cj-second", "latest result", f.task.id);
+  assert.equal(f.submissions.length, 2);
+  assert.equal(f.getTask()?.state, "queued");
+  assert.equal(f.getTask()?.pendingInput, '"latest result"');
+  assert.equal(f.getTask()?.nextRun, nextRun);
+  assert.equal(f.getTask()?.deadlineAt, deadlineAt);
+});
+
+for (const state of ["done", "cancelled", "ready_for_review"]) {
+  test(`a terminal delivery leaves a ${state} durable task unchanged`, async (t) => {
+    const f = await taskJobFixture();
+    t.after(f.close);
+    f.store.run(
+      "UPDATE durable_tasks SET state=? WHERE id=?",
+      state,
+      f.task.id,
+    );
+    const before = f.getTask();
+    await f.complete("cj-late", "late result", f.task.id);
+    assert.equal(f.submissions.length, 1);
+    assert.deepEqual(f.getTask(), before);
+  });
+}
+
+test("a terminal delivery for a missing durable task still closes the job", async (t) => {
+  const f = await taskJobFixture();
+  t.after(f.close);
+  f.store.run("DELETE FROM durable_tasks WHERE id=?", f.task.id);
+  await f.complete("cj-pruned", "late result", f.task.id);
+  assert.equal(f.submissions.length, 1);
+  assert.equal(f.getTask(), undefined);
+  assert.equal(f.jobs.health().open_rows, 0);
+});
+
+test("a job without durable task attribution leaves a running task in the same chat untouched", async (t) => {
+  const f = await taskJobFixture();
+  t.after(f.close);
+  const before = f.getTask();
+  await f.complete("cj-ordinary", "ordinary result");
+  assert.equal(f.submissions.length, 1);
+  assert.deepEqual(f.getTask(), before);
+  assert.equal(f.getTask()?.pendingInput ?? null, null);
 });
 
 test("a run that outlives the timeout becomes a short notice", async () => {
