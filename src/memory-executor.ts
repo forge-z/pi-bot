@@ -223,8 +223,17 @@ export class ExecutorMemory {
             Array.from(fact.text).length > 600
           )
             return;
+          const { revision } = fact;
+          // Older Bot Memory deployments omit the revision.
+          if (
+            revision !== undefined &&
+            (typeof revision !== "number" ||
+              !Number.isSafeInteger(revision) ||
+              revision < 1)
+          )
+            return;
           const text = this.safeText(fact.text);
-          if (text) facts.push({ key: fact.key, text });
+          if (text) facts.push({ key: fact.key, text, revision });
         }
         if (!facts.length) return;
         const quoted = JSON.stringify(facts).replace(
@@ -285,7 +294,8 @@ export class ExecutorMemory {
     const { retain } = memoryPaths(this.app);
     const staticNote =
       `Executor memory: use ${retain} only when the user explicitly asks to retain a fact. ` +
-      "Use an existing stable key for corrections, keep the fact within 600 Unicode code points, and never retry an uncertain write or change a forgotten key to save it again.";
+      "Use an existing stable key for corrections, keep the fact within 600 Unicode code points, and never retry an uncertain write or change a forgotten key to save it again. " +
+      "When correcting a memory, pass the recalled revision number as expectedRevision.";
     let note = staticNote;
     if (PAST_CONTEXT.test(request.text)) {
       const query = Array.from(this.safeText(request.text))
