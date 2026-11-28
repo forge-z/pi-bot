@@ -2302,6 +2302,14 @@ test("the durable task policy tells the model to repeat the shown artifact conte
   );
 });
 
+test("the durable task policy requires tool failure details in the artifact", () => {
+  assert.ok(
+    ASSISTANT_POLICY.includes(
+      "In the artifact, report the exact tool name and returned error for each failed call, or name the tool and explain what happened if it was unavailable, and give those details before claiming the task cannot read or reach something.",
+    ),
+  );
+});
+
 test("durable_task show without an artifact omits the artifact line", async (t) => {
   const { app, origin, call } = await formatFixture(t);
   const task = app.durableTasks.create(origin, "Plain goal");

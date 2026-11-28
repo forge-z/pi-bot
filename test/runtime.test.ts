@@ -287,6 +287,9 @@ test("the assistant policy tells the model to drive durable tasks from ordinary 
         "Never ask the user to type tool syntax or an argument name, and never tell the user a `durable_task action=...` command to paste.",
         "When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create up to the ceiling of 50 turns per attempt.",
         "The configured budget applies when maxTurns is omitted and defaults to 12 turns per attempt.",
+        "runs in a normal conversation with the same tools as the chat that created it, including MCP tools that read files",
+        "call the available tools to read it before relying on facts supplied in the goal",
+        "report the exact tool name and returned error for each failed call",
       ])
         assert.ok(text.includes(sentence), `${phoneGateway}: ${text}`);
       assert.doesNotMatch(text, /configured ceiling/);
