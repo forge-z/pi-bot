@@ -110,14 +110,22 @@ A poller tick that throws is recorded on `health().last_tick_error` and logged a
 The `durable_task` tool creates, lists, shows, steers, accepts, and rejects
 tasks in the calling conversation.
 The scheduler claims one due task at a time and runs its goal in a separate
-conversation. Failed attempts retry up to the attempt limit. A turn or wall-clock
-budget stop interrupts the task. On startup, queued and running tasks are marked
-interrupted and the bot sends a restart notice to their origin.
+conversation. Failed attempts retry up to the attempt limit. On startup, queued
+and running tasks are marked interrupted and the bot sends a restart notice to
+their origin.
 
 Each attempt defaults to `durable_tasks.max_turns` tool turns. `create` accepts
 an optional integer `maxTurns` from 1 to 50. The task keeps it in `budgetTurns` for
 every attempt, including after a retry or a rejection. Without it, `budgetTurns`
 is `0` and each attempt uses the configured value.
+
+When the turn or wall-clock budget runs out, the bot asks for one final summary
+in the same execution conversation with tools disabled. The summary has up to
+30 seconds, including time spent stopping a live run after wall-clock expiry.
+If the summary is empty or unavailable, the bot saves any assistant text the
+attempt already produced. With text, the task becomes `ready_for_review` and
+uses the normal versioned artifact and review notice. If the attempt and its
+summary yield no text, the task becomes `interrupted`.
 
 A successful attempt stops at `ready_for_review` and stores its answer at
 `${options.dir}/artifacts/durable/<taskId>/<attempt>.md`. The bot creates the
@@ -127,13 +135,12 @@ temporary file and atomic rename. The Markdown starts with `Task`, `State`,
 and the assistant answer. The answer body is capped at 512 KiB of UTF-8,
 including the truncation line with the original byte length when needed.
 
-An attempt that ends without an answer writes its file the same way: a turn or
-wall-clock budget stop, any other failure, including one that will be retried,
-and a task the startup scan interrupts. The file starts with
+An attempt that exhausts its budget, fails, or is interrupted at startup writes
+its file the same way. The file starts with
 `A execução não terminou.`, `Motivo:` with the reason as the notice words it,
 and `Tempo decorrido:` when the elapsed time is known, then `Task`, `State`,
-`Attempt`, `Recorded` and `Goal`. Below the rule is the assistant text the run
-wrote before it ended, without tool calls or results, under the same cap. With
+`Attempt`, `Recorded` and `Goal`. Below the rule is the final summary or the
+assistant text the run already wrote, under the same cap. With
 no text it is one line: `[A execução não produziu texto.]`, or
 `[O texto da execução não está disponível.]` where the run is not read, as at
 startup. The startup scan never replaces a file already at the attempt's path,
@@ -181,10 +188,10 @@ run it was sent to did not survive the restart.
 On success, terminal failure, or a budget stop, the bot queues one short
 notice to the origin's channel without starting a model turn. It includes
 the short task ID and the resulting state, but not the goal or the path. A
-success notice adds the artifact version and size and how to accept or reject
+review notice adds the artifact version and size and how to accept or reject
 it; an interrupted notice adds the reason. The answer stays in the artifact file.
 The `requests` ledger deduplicates notices by task ID and artifact version
-for success or terminal state otherwise. Its `done` status keeps the notice
+for review or terminal state otherwise. Its `done` status keeps the notice
 out of model-request recovery on startup.
 
 ### Code job delivery and retention
