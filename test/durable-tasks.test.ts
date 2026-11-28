@@ -232,13 +232,17 @@ async function executionFixture(
   t: TestContext,
   responses: FauxResponseStep[],
   config = "",
-  overrides: { gateway?: typeof gateway; env?: Record<string, string> } = {},
+  overrides: {
+    gateway?: typeof gateway;
+    env?: Record<string, string>;
+    faux?: Parameters<typeof fauxProvider>[0];
+  } = {},
 ) {
   const dir = await temp(t);
   const CONFIG_FILE = join(dir, "config.yaml");
   await writeFile(CONFIG_FILE, `memory: { enabled: false }\n${config}\n`);
   const models = createModels();
-  const faux = fauxProvider();
+  const faux = fauxProvider(overrides.faux);
   faux.setResponses(responses);
   models.setProvider(faux.provider);
   let now = epoch;
@@ -1362,6 +1366,126 @@ test("durable task config defaults absent fields and logs invalid overrides", as
       "Pi-Agent: durable_tasks.wall_clock_ms is invalid. Using the default.",
     ],
   );
+});
+
+/** Runs one task to review, recording each configure on its run conversation and the model each request used. */
+async function runConfiguredTask(t: TestContext, config: string) {
+  const seen: { model: string; reasoning?: string }[] = [];
+  const { app } = await executionFixture(
+    t,
+    [
+      (_context, options, _state, model) => {
+        seen.push({
+          model: model.id,
+          ...(options?.reasoning ? { reasoning: options.reasoning } : {}),
+        });
+        return fauxAssistantMessage("Inspected the repository.");
+      },
+    ],
+    config,
+    {
+      faux: { models: [{ id: "faux-1" }, { id: "faux-2", reasoning: true }] },
+    },
+  );
+  t.after(() => app.close());
+  const configured = new Map<string, unknown[]>();
+  const wrapped = new WeakSet<object>();
+  const conversation = app.conversation.bind(app);
+  t.mock.method(app, "conversation", async (id: string) => {
+    const found = await conversation(id);
+    if (!wrapped.has(found)) {
+      wrapped.add(found);
+      const configure = found.configure.bind(found);
+      found.configure = (change, ctx) => {
+        configured.set(id, [...(configured.get(id) ?? []), change]);
+        return configure(change, ctx);
+      };
+    }
+    return found;
+  });
+  const origin = await app.create();
+  const originAgent = await (await conversation(origin)).agent(context);
+  const task = app.durableTasks.create(origin, "Inspect the repository");
+  await app.tasks.tick();
+  await settlementAccess(app.durableTasks).settlement;
+  const done = app.durableTasks.get(origin, task.id)!;
+  assert.equal(done.state, "ready_for_review");
+  const runId = done.runConversationId!;
+  const agent = await (await conversation(runId)).agent(context);
+  return {
+    app,
+    seen,
+    configured: configured.get(runId),
+    agent,
+    originAgent,
+    originAfter: await (await conversation(origin)).agent(context),
+  };
+}
+
+for (const { label, yaml, change, model, effort, request } of [
+  {
+    label: "model and effort",
+    yaml: "{ model: faux-2, effort: medium }",
+    change: {
+      maxTurns: 12,
+      model: { provider: "faux", modelId: "faux-2" },
+      thinkingLevel: "medium",
+    },
+    model: "faux-2",
+    effort: "medium",
+    request: { model: "faux-2", reasoning: "medium" },
+  },
+  {
+    label: "model only",
+    yaml: "{ model: faux-2 }",
+    change: { maxTurns: 12, model: { provider: "faux", modelId: "faux-2" } },
+    model: "faux-2",
+    effort: undefined,
+    request: { model: "faux-2" },
+  },
+  {
+    label: "effort only",
+    yaml: "{ effort: low }",
+    change: { maxTurns: 12, thinkingLevel: "low" },
+    model: "faux-1",
+    effort: "low",
+    request: { model: "faux-1", reasoning: "low" },
+  },
+]) {
+  test(`M1: durable_tasks ${label} configure the run conversation with exactly those values`, async (t) => {
+    const run = await runConfiguredTask(t, `durable_tasks: ${yaml}`);
+    assert.deepEqual(run.configured, [change]);
+    assert.deepEqual(run.agent.model, { provider: "faux", modelId: model });
+    assert.equal(
+      run.agent.thinkingLevel,
+      effort ?? run.app.settings.defaults().effort,
+    );
+    assert.equal(run.agent.maxTurns, 12);
+    assert.deepEqual(run.seen, [request]);
+    // The origin chat keeps its own model and effort.
+    assert.deepEqual(run.originAfter.model, run.originAgent.model);
+    assert.equal(run.originAfter.thinkingLevel, run.originAgent.thinkingLevel);
+    assert.deepEqual(run.originAgent.model, {
+      provider: "faux",
+      modelId: "faux-1",
+    });
+  });
+}
+
+test("M1/M3: with durable_tasks model and effort unset, the configure carries only maxTurns and the run keeps the chat defaults", async (t) => {
+  const run = await runConfiguredTask(t, "durable_tasks: { max_turns: 12 }");
+  assert.deepEqual(run.configured, [{ maxTurns: 12 }]);
+  const defaults = run.app.settings.defaults();
+  assert.deepEqual(run.agent.model, {
+    provider: defaults.provider,
+    modelId: defaults.modelId,
+  });
+  assert.equal(run.agent.thinkingLevel, defaults.effort);
+  assert.equal(run.agent.maxTurns, 12);
+  // Same settings a chat conversation gets, apart from the task's turn budget.
+  assert.deepEqual(run.agent.model, run.originAgent.model);
+  assert.equal(run.agent.thinkingLevel, run.originAgent.thinkingLevel);
+  assert.deepEqual(run.seen, [{ model: defaults.modelId }]);
 });
 
 test("boot interrupts a running durable task and does not replay or pick it again", async (t) => {

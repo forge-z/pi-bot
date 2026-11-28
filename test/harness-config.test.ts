@@ -386,6 +386,58 @@ test("durable task max_turns accepts the schema ceiling as a configured default"
   }
 });
 
+test("durable task model and effort are optional, and absent they stay unset", async () => {
+  const root = await dir();
+  try {
+    const path = join(root, "config.yaml");
+    await writeFile(path, "durable_tasks: { max_turns: 12 }\n");
+    const unset = loadHarnessConfig({ CONFIG_FILE: path }).durableTasks;
+    assert.deepEqual(unset, { maxTurns: 12, wallClockMs: 900_000 });
+    assert.equal("model" in unset, false);
+    assert.equal("effort" in unset, false);
+    await writeFile(path, "durable_tasks: { model: faux-2, effort: medium }\n");
+    assert.deepEqual(loadHarnessConfig({ CONFIG_FILE: path }).durableTasks, {
+      maxTurns: 12,
+      wallClockMs: 900_000,
+      model: "faux-2",
+      effort: "medium",
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const [label, yaml] of [
+  ["an empty model and an unknown effort", '{ model: "", effort: turbo }'],
+  ["a blank model and a numeric effort", '{ model: "   ", effort: 3 }'],
+  [
+    "a non-string model and a wrongly cased effort",
+    "{ model: 7, effort: High }",
+  ],
+] as const) {
+  test(`durable task config refuses ${label}, naming each field`, async (t) => {
+    const root = await dir();
+    try {
+      const path = join(root, "config.yaml");
+      await writeFile(path, `durable_tasks: ${yaml}\n`);
+      const log = t.mock.method(console, "error", () => {});
+      assert.deepEqual(loadHarnessConfig({ CONFIG_FILE: path }).durableTasks, {
+        maxTurns: 12,
+        wallClockMs: 900_000,
+      });
+      assert.deepEqual(
+        log.mock.calls.map(({ arguments: args }) => args[0]),
+        [
+          "Pi-Agent: durable_tasks.model is invalid. Using the default.",
+          "Pi-Agent: durable_tasks.effort is invalid. Using the default.",
+        ],
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test("subagents are off by default, with the documented limits", async () => {
   const root = await dir();
   try {

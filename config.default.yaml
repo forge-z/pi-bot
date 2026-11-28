@@ -294,6 +294,10 @@ durable_tasks:
   max_turns: 12
   # Wall clock budget per attempt in milliseconds.
   wall_clock_ms: 900000
+  # Optional model ID and effort for every attempt. Unset, the task runs on
+  # the chat default. The provider stays the chat default.
+  # model: my-model-id
+  # effort: high # off, minimal, low, medium, high, xhigh or max
 
 # /receipt always works. Enable this to append a short line to final chat replies.
 turn_receipt:
