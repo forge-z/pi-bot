@@ -30,6 +30,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A natural-language `/goal` check cap written with an accent (`até 10 verificações`) is now read instead of silently falling back to 200, and an out-of-range cap (`no máximo 1000`, `max 2000`) is refused instead of being cut to its first digits or ignored. A cap written as `10x` or `10 vezes`, or with a thousands separator (`1.000`), keeps its meaning instead of silently falling back to 200 or being read as 1.
 
+## [0.6.0] - 2026-11-28
+
+### Added
+
+- Durable tasks can be created from chat and steered while running. Review the Markdown artifact, accept its current version, or reject it with a reason to queue another attempt.
+- A code job dispatched from a durable task sends its approval request, state updates, and result to the chat that created the task.
+
+### Changed
+
+- Finished durable tasks and their artifacts are pruned after 30 days. Tasks awaiting review are kept.
+- The README is a shorter operator guide in English and Brazilian Portuguese. Detailed material lives in `docs/`.
+
 ## [0.5.3] - 2026-11-23
 
 ### Added
@@ -194,7 +206,8 @@ Alpha. At this commit the README still calls the project alpha.
 - An image a provider would refuse is dropped before it enters history, so one bad image does not fail later turns.
 - An in-flight MCP call unlocks when its deadline passes, and recording the same job run id twice keeps the tool result. ([#1](https://github.com/forge-z/pi-bot/pull/1))
 
-[Unreleased]: https://github.com/forge-z/pi-bot/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/forge-z/pi-bot/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/forge-z/pi-bot/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/forge-z/pi-bot/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/forge-z/pi-bot/compare/v0.4.0...v0.5.2
 [0.4.0]: https://github.com/forge-z/pi-bot/compare/v0.3.0...v0.4.0

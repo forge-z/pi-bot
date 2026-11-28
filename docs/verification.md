@@ -40,3 +40,9 @@ This client does not read a mailbox, fetch a draft, or decode opaque content. It
 Executor MODEL uses its structured invocation; native approval uses the actual direct tool and arguments, never wrapper prose. Nonempty forms, private URL/account/OAuth flows and Executor BROWSER mode require the external service's supported secure flow. Native live requests cannot survive process restart; Executor pending requests can survive until their remote expiration. `/stop` invalidates local pending decisions; it cannot undo a remote action. An ambiguous send or interrupted action is not retried automatically. Only one process may own a data volume.
 
 The immutable source route uses a compatibility `web_telegram` enum internally; clean mode delivers only to the captured Telegram origin. Legacy database/runtime helpers remain where they protect durable ledgers; there is no HTTP server or web chat entrypoint.
+
+## Runtime notes
+
+- The harness is Pi 1.7.0 (`pi-ai`, `pi-durable`, and `chord`). Conversations stay in `durable.sqlite`. The process is headless, so a turn runs without a Continue, Fork, or Cancel prompt. Deferred MCP search matches a tool whose parameters only name a model through a local `$ref`. The OpenAI, Azure, and Codex catalogs include GPT-6.2 Astra and GPT-6.2 Sol. `/thinking` does not offer `off` for those models. A conversation keeps the model it already saved.
+- Chat history, credentials, and the ledger are only as private as the volume and the host.
+- The assistant has no shell, file, patch, or browser of its own. MCP results are untrusted data.
