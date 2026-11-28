@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The native `weather` tool provides current conditions and up to 16 days of forecasts from Open-Meteo. It uses the free non-commercial API and can be turned off in the **Web search** setup menu.
 - `/goal` accepts natural-language requests as a deterministic fallback (no LLM at runtime), e.g. `acompanhe https://github.com/forge-z/pi-bot/pulls a cada 1 hora ate a PR #66 ser publicada.` — one PR, one interval, optional check cap; conflicting PR numbers or repositories are refused. The structured `/goal pr owner/repo#N <min> <max>` form is unchanged.
 - `/goal check <number>` reads one goal right now and answers in one line, without counting an attempt or changing its schedule.
+- `durable_task create` accepts an optional `maxTurns`, from 1 up to the configured `durable_tasks.max_turns`, which stays the ceiling. A task keeps it across retries and rejections; without it, the configured value applies as before.
 
 ### Security
 
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A durable task attempt that ends without an answer (turn or wall-clock budget, any other failure, or the startup scan) now writes an artifact: a header saying the run did not finish, the reason and the elapsed time, then the text the run wrote. `show` no longer prints only the metadata of a failed task.
 - A natural-language `/goal` check cap written with an accent (`até 10 verificações`) is now read instead of silently falling back to 200, and an out-of-range cap (`no máximo 1000`, `max 2000`) is refused instead of being cut to its first digits or ignored. A cap written as `10x` or `10 vezes`, or with a thousands separator (`1.000`), keeps its meaning instead of silently falling back to 200 or being read as 1.
 
 ## [0.6.0] - 2026-11-28

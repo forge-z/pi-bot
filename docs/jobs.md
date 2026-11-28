@@ -114,6 +114,12 @@ conversation. Failed attempts retry up to the attempt limit. A turn or wall-cloc
 budget stop interrupts the task. On startup, queued and running tasks are marked
 interrupted and the bot sends a restart notice to their origin.
 
+Each attempt may use `durable_tasks.max_turns` tool turns. `create` accepts an
+optional integer `maxTurns` from 1 up to that configured value, which stays the
+ceiling; any other value is refused. The task keeps it in `budgetTurns` for
+every attempt, including after a retry or a rejection. Without it, `budgetTurns`
+is `0` and each attempt uses the configured value.
+
 A successful attempt stops at `ready_for_review` and stores its answer at
 `${options.dir}/artifacts/durable/<taskId>/<attempt>.md`. The bot creates the
 directories with mode `0700` and writes the file with mode `0600` using a
@@ -121,16 +127,27 @@ temporary file and atomic rename. The Markdown starts with `Task`, `State`,
 `Attempt`, `Finished` (UTC ISO 8601), and `Goal`, followed by a horizontal rule
 and the assistant answer. The answer body is capped at 512 KiB of UTF-8,
 including the truncation line with the original byte length when needed.
-Failed and budget-stopped attempts produce no file or new artifact metadata.
+
+An attempt that ends without an answer writes its file the same way: a turn or
+wall-clock budget stop, any other failure, including one that will be retried,
+and a task the startup scan interrupts. The file starts with
+`A execução não terminou.`, `Motivo:` with the reason as the notice words it,
+and `Tempo decorrido:` when the elapsed time is known, then `Task`, `State`,
+`Attempt`, `Recorded` and `Goal`. Below the rule is the assistant text the run
+wrote before it ended, without tool calls or results, under the same cap. With
+no text it is one line: `[A execução não produziu texto.]`, or
+`[O texto da execução não está disponível.]` where the run is not read, as at
+startup. The startup scan never replaces a file already at the attempt's path,
+so a queued task keeps the artifact its last attempt left.
 
 The additive columns in `durable_tasks` describe the latest recorded artifact.
 
-| Column                                       | Meaning                                              |
-| -------------------------------------------- | ---------------------------------------------------- |
-| `artifactPath TEXT`                          | Path to the Markdown file                            |
-| `artifactSha256 TEXT`                        | SHA-256 hex digest of the complete file              |
-| `artifactBytes INTEGER`                      | Size of the complete file in bytes                   |
-| `artifactVersion INTEGER NOT NULL DEFAULT 0` | Number of successful artifacts recorded for the task |
+| Column                                       | Meaning                                                             |
+| -------------------------------------------- | ------------------------------------------------------------------- |
+| `artifactPath TEXT`                          | Path to the Markdown file                                           |
+| `artifactSha256 TEXT`                        | SHA-256 hex digest of the complete file                             |
+| `artifactBytes INTEGER`                      | Size of the complete file in bytes                                  |
+| `artifactVersion INTEGER NOT NULL DEFAULT 0` | Number of artifacts recorded for the task, failed attempts included |
 
 The version starts at zero and increases by one when the matching running
 attempt records an artifact. Attempt numbers determine filenames. A later

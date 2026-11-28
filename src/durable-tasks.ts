@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   mkdirSync,
   openSync,
@@ -19,6 +20,8 @@ import {
 import {
   ConversationIdle,
   type Conversation,
+  type EntryId,
+  type Submission,
   type SubmissionId,
 } from "@earendil-works/pi-durable";
 import type { DurableTaskConfig } from "./harness-config.js";
@@ -67,6 +70,10 @@ const COLUMNS = {
 const MAX_TIMER_MS = 2_147_483_647;
 const BUDGET_TIMEOUT = "budget_timeout";
 const MAX_ARTIFACT_TEXT_BYTES = 512 * 1024;
+/** Body of a failed run's artifact when its entries were read and held no assistant text. */
+const NO_RUN_TEXT = "[A execução não produziu texto.]";
+/** Body of a failed run's artifact when its entries cannot be read there, as at boot. */
+const RUN_TEXT_UNAVAILABLE = "[O texto da execução não está disponível.]";
 /** Characters of artifact content show prints. */
 const SHOW_ARTIFACT_CHARS = 4000;
 /** UTF-8 is at most 4 bytes per character: this many bytes hold one character past the cap. */
@@ -92,6 +99,7 @@ type Execution = {
     | "harness"
     | "withProviderAdmission"
     | "readAssistantAnswer"
+    | "readRunText"
     | "queueTopicNotice"
     | "flushTelegramPending"
   >;
@@ -99,10 +107,14 @@ type Execution = {
   dir: string;
 };
 type Attempt = DurableTask & { deadlineAt: number };
+/**
+ * `text` of a budget stop or failure is the assistant text the run wrote: ""
+ * when it wrote none, undefined when it cannot be read where the run ended.
+ */
 type Outcome =
   | { kind: "done"; text: string }
-  | { kind: "budget"; error: string }
-  | { kind: "failure"; error: string };
+  | { kind: "budget"; error: string; text?: string }
+  | { kind: "failure"; error: string; text?: string };
 
 /** One tick's retention pass: rows deleted, rows kept because their directory is
  * not their own under the artifacts root, and failures (rows kept). */
@@ -130,18 +142,9 @@ function steerRequestIdFor(
   return `durable-task-steer:${hash(JSON.stringify([task.id, task.attempts, text]))}`;
 }
 
-function artifactContent(task: Attempt, finished: number, text: string) {
-  const header = [
-    `Task: ${task.id}`,
-    "State: done",
-    `Attempt: ${task.attempts}`,
-    `Finished: ${new Date(finished).toISOString()}`,
-    `Goal: ${task.goal}`,
-    "",
-    "---",
-    "",
-    "",
-  ].join("\n");
+/** Header lines, a rule, then `text` capped at MAX_ARTIFACT_TEXT_BYTES. */
+function artifactContent(headerLines: string[], text: string) {
+  const header = [...headerLines, "", "---", "", ""].join("\n");
   const bytes = Buffer.byteLength(text);
   if (bytes <= MAX_ARTIFACT_TEXT_BYTES) {
     const newline = bytes < MAX_ARTIFACT_TEXT_BYTES ? "\n" : "";
@@ -158,6 +161,52 @@ function artifactContent(task: Attempt, finished: number, text: string) {
     body.subarray(0, written),
     marker,
   ]);
+}
+
+function doneArtifact(task: Attempt, finished: number, text: string) {
+  return artifactContent(
+    [
+      `Task: ${task.id}`,
+      "State: done",
+      `Attempt: ${task.attempts}`,
+      `Finished: ${new Date(finished).toISOString()}`,
+      `Goal: ${task.goal}`,
+    ],
+    text,
+  );
+}
+
+/**
+ * Artifact of an attempt that ended without an answer. It says so first, with
+ * the reason worded as the notices word it and the elapsed time when known,
+ * then gives the assistant text the run wrote, or one line saying there is none.
+ */
+function failedArtifact(
+  task: DurableTask,
+  recorded: number,
+  failure: { error: string; elapsedMs?: number; text?: string },
+) {
+  return artifactContent(
+    [
+      "A execução não terminou.",
+      `Motivo: ${reasonText(failure.error)}`,
+      ...(failure.elapsedMs === undefined
+        ? []
+        : [`Tempo decorrido: ${elapsedText(failure.elapsedMs)}`]),
+      `Task: ${task.id}`,
+      `State: ${task.state}`,
+      `Attempt: ${task.attempts}`,
+      `Recorded: ${new Date(recorded).toISOString()}`,
+      `Goal: ${task.goal}`,
+    ],
+    failure.text === undefined
+      ? RUN_TEXT_UNAVAILABLE
+      : failure.text || NO_RUN_TEXT,
+  );
+}
+
+function sha256(data: Buffer) {
+  return createHash("sha256").update(data).digest("hex");
 }
 
 function writeArtifact(path: string, data: Buffer) {
@@ -424,7 +473,17 @@ export class DurableTasks {
     }
   }
 
-  create(conversationId: string, goal: string, creationKey?: string) {
+  /**
+   * `maxTurns` is the task's own turn budget for every attempt, kept in
+   * budgetTurns: 1 up to the configured durable_tasks.max_turns. Absent, it
+   * stores 0 and each attempt uses the configured value.
+   */
+  create(
+    conversationId: string,
+    goal: string,
+    creationKey?: string,
+    maxTurns?: number,
+  ) {
     if (
       typeof goal !== "string" ||
       !goal.trim() ||
@@ -433,10 +492,19 @@ export class DurableTasks {
       throw new DurableTaskError(
         `Goal must be non-empty and at most ${DURABLE_TASK_GOAL_MAX} characters`,
       );
+    const ceiling = this.execution?.config.maxTurns ?? 0;
+    if (
+      maxTurns !== undefined &&
+      !(Number.isSafeInteger(maxTurns) && maxTurns >= 1 && maxTurns <= ceiling)
+    )
+      throw new DurableTaskError(
+        `maxTurns must be an integer from 1 to ${ceiling}, the configured durable_tasks.max_turns ceiling`,
+      );
+    const budgetTurns = maxTurns ?? 0;
     const now = this.clock();
     const created = this.store.get<DurableTask>(
-      `INSERT INTO durable_tasks(id,conversationId,goal,state,createdAt,updatedAt,creationKey)
-       VALUES (?,?,?,'queued',?,?,?)
+      `INSERT INTO durable_tasks(id,conversationId,goal,state,createdAt,updatedAt,creationKey,budgetTurns)
+       VALUES (?,?,?,'queued',?,?,?,?)
        ON CONFLICT(conversationId,creationKey) DO NOTHING RETURNING *`,
       randomUUID(),
       conversationId,
@@ -444,6 +512,7 @@ export class DurableTasks {
       now,
       now,
       creationKey ?? null,
+      budgetTurns,
     );
     if (created) return created;
     const prior = this.store.get<DurableTask>(
@@ -451,7 +520,7 @@ export class DurableTasks {
       conversationId,
       creationKey ?? null,
     );
-    if (!prior || prior.goal !== goal)
+    if (!prior || prior.goal !== goal || prior.budgetTurns !== budgetTurns)
       throw new DurableTaskError(
         "Creation key already used with different content",
       );
@@ -732,7 +801,12 @@ export class DurableTasks {
       if (!task) return;
       try {
         if (this.clock() >= task.deadlineAt) {
-          this.settle(task, { kind: "budget", error: BUDGET_TIMEOUT });
+          // Nothing was submitted in this attempt, so it wrote no text.
+          this.settle(task, {
+            kind: "budget",
+            error: BUDGET_TIMEOUT,
+            text: "",
+          });
           return;
         }
         const runId =
@@ -753,12 +827,24 @@ export class DurableTasks {
         )
           return;
         const conversation = await runtime.conversation(runId);
+        // The configured value is the ceiling, also for a task created
+        // before the owner lowered it.
         await conversation.configure(
-          { maxTurns: task.budgetTurns || config.maxTurns },
+          {
+            maxTurns: Math.min(
+              task.budgetTurns || config.maxTurns,
+              config.maxTurns,
+            ),
+          },
           context,
         );
         if (this.clock() >= task.deadlineAt) {
-          this.settle(task, { kind: "budget", error: BUDGET_TIMEOUT });
+          // Nothing was submitted in this attempt, so it wrote no text.
+          this.settle(task, {
+            kind: "budget",
+            error: BUDGET_TIMEOUT,
+            text: "",
+          });
           return;
         }
         const { submissionId } = await runtime.submit(
@@ -871,14 +957,14 @@ export class DurableTasks {
     };
     arm();
     let outcome: Outcome;
+    let submission: Submission | undefined;
+    let entry: EntryId | undefined;
     try {
-      const submission = await runtime.harness.submission(
-        submissionId,
-        waitContext,
-      );
+      submission = await runtime.harness.submission(submissionId, waitContext);
       if (!submission)
         throw new DurableTaskError("Missing execution submission");
       const result = await submission.wait(waitContext);
+      entry = result.entry;
       if (result.status === "done") {
         if (result.answer === undefined)
           throw new DurableTaskError("Missing execution answer");
@@ -899,31 +985,86 @@ export class DurableTasks {
       clearTimeout(timer);
     }
     if (signal.aborted) return;
-    if (timeout.signal.aborted || this.clock() >= task.deadlineAt) {
-      this.settle(task, { kind: "budget", error: BUDGET_TIMEOUT });
-      await conversation
-        .abort(withAbortSignal(signal, context), { background: true })
-        .catch((error: unknown) => {
-          if (!signal.aborted) logFailure("Durable task abort failed", error);
-        });
+    const timedOut = timeout.signal.aborted || this.clock() >= task.deadlineAt;
+    if (outcome.kind === "done" && !timedOut) {
+      this.settle(task, outcome);
       return;
     }
-    this.settle(task, outcome);
+    // A run that ends without an answer still leaves the text it wrote.
+    const text =
+      outcome.kind === "done"
+        ? outcome.text
+        : await this.runText(runtime, conversation, submission, entry);
+    if (signal.aborted) return;
+    this.settle(
+      task,
+      timedOut || outcome.kind === "done"
+        ? { kind: "budget", error: BUDGET_TIMEOUT, text }
+        : { ...outcome, text },
+    );
+    if (!timedOut) return;
+    await conversation
+      .abort(withAbortSignal(signal, context), { background: true })
+      .catch((error: unknown) => {
+        if (!signal.aborted) logFailure("Durable task abort failed", error);
+      });
   }
 
-  private failure(task: Attempt, error: unknown): Outcome {
+  /**
+   * Assistant text the attempt's run wrote after its input entry: "" when it
+   * wrote none or the input was never placed, undefined when the submission or
+   * its entries cannot be read. Never throws.
+   */
+  private async runText(
+    runtime: Execution["runtime"],
+    conversation: Conversation,
+    submission: Submission | undefined,
+    entry: EntryId | undefined,
+  ) {
+    if (!submission) return undefined;
+    const { signal } = this.shutdown;
+    const readContext = withAbortSignal(signal, context);
+    try {
+      const from = entry ?? (await submission.status(readContext)).entry;
+      return from === undefined
+        ? ""
+        : await runtime.readRunText(conversation, from, readContext);
+    } catch (error) {
+      if (!signal.aborted)
+        logFailure("Durable task run text read failed", error);
+      return undefined;
+    }
+  }
+
+  private failure(task: Attempt, error: unknown, text?: string): Outcome {
     if (this.clock() >= task.deadlineAt)
-      return { kind: "budget", error: BUDGET_TIMEOUT };
+      return { kind: "budget", error: BUDGET_TIMEOUT, text };
     const message = (error instanceof Error ? error.message : String(error))
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 300);
-    return { kind: "failure", error: message || "Execution failed" };
+    return { kind: "failure", error: message || "Execution failed", text };
   }
 
-  private settle(task: Attempt, outcome: Outcome) {
+  /** artifacts/durable/<id>/<attempt>.md under the runtime directory. */
+  private artifactFile(task: Pick<DurableTask, "id" | "attempts">) {
+    return join(
+      this.execution!.dir,
+      "artifacts",
+      "durable",
+      task.id,
+      `${task.attempts}.md`,
+    );
+  }
+
+  /**
+   * Every attempt that settles writes its artifact: the answer, or the failure
+   * header and the text the run wrote. `evidence` false settles a failure
+   * without a file, after its artifact could not be written.
+   */
+  private settle(task: Attempt, outcome: Outcome, evidence = true) {
     if (!this.execution) return;
-    const { dir, runtime } = this.execution;
+    const { runtime } = this.execution;
     const now = this.clock();
     const retry =
       outcome.kind === "failure" && task.attempts < task.maxAttempts;
@@ -933,12 +1074,17 @@ export class DurableTasks {
         : retry
           ? "queued"
           : "interrupted";
-    const path =
-      outcome.kind === "done"
-        ? join(dir, "artifacts", "durable", task.id, `${task.attempts}.md`)
-        : null;
-    const data =
-      outcome.kind === "done" ? artifactContent(task, now, outcome.text) : null;
+    const path = evidence ? this.artifactFile(task) : null;
+    const data = !path
+      ? null
+      : outcome.kind === "done"
+        ? doneArtifact(task, now, outcome.text)
+        : failedArtifact({ ...task, state }, now, {
+            error: outcome.error,
+            // The claim set updatedAt, and nothing else changes it while running.
+            elapsedMs: now - task.updatedAt,
+            text: outcome.text,
+          });
     let wroteArtifact = false;
     let queuedNotice: boolean;
     try {
@@ -958,14 +1104,14 @@ export class DurableTasks {
           retry ? now + Math.min(60_000 * task.attempts, 3_600_000) : null,
           outcome.kind === "done" ? 1 : 0,
           path,
-          data ? createHash("sha256").update(data).digest("hex") : null,
+          data ? sha256(data) : null,
           data?.byteLength ?? null,
           data ? 1 : 0,
           task.id,
           task.attempts,
         );
-        if (!row || retry) return false;
-        const queued = this.queueTerminalNotice(row, runtime);
+        if (!row) return false;
+        const queued = !retry && this.queueTerminalNotice(row, runtime);
         if (path && data) {
           writeArtifact(path, data);
           wroteArtifact = true;
@@ -974,8 +1120,14 @@ export class DurableTasks {
       });
     } catch (error) {
       if (wroteArtifact && path) rmSync(path, { force: true });
-      if (outcome.kind !== "done") throw error;
-      this.settle(task, this.failure(task, error));
+      if (outcome.kind === "done") {
+        this.settle(task, this.failure(task, error, outcome.text));
+        return;
+      }
+      if (!path) throw error;
+      // The evidence must not keep a failed attempt running.
+      logFailure("Durable task failure artifact failed", error);
+      this.settle(task, outcome, false);
       return;
     }
     if (queuedNotice) runtime.flushTelegramPending?.();
@@ -1011,12 +1163,54 @@ export class DurableTasks {
     const states = STATES.filter((state) =>
       TRANSITIONS[state].includes("interrupted"),
     );
-    return this.store.all<DurableTask>(
-      `UPDATE durable_tasks SET state='interrupted',updatedAt=?,lastError='restart'
-       WHERE state IN (${states.map(() => "?").join(",")}) RETURNING *`,
-      this.clock(),
-      ...states,
-    );
+    const now = this.clock();
+    return this.store
+      .all<DurableTask>(
+        `UPDATE durable_tasks SET state='interrupted',updatedAt=?,lastError='restart'
+         WHERE state IN (${states.map(() => "?").join(",")}) RETURNING *`,
+        now,
+        ...states,
+      )
+      .map((task) => this.recordRestart(task, now));
+  }
+
+  /**
+   * The restart scan's evidence for a task it interrupted: the failure artifact
+   * of its current attempt, versioned like a settled one. The run's entries are
+   * not read at boot, so the body says its text is not available. A file
+   * already at that path is never replaced, so a queued task keeps the artifact
+   * its last attempt left. Best effort: the task stays interrupted either way.
+   */
+  private recordRestart(task: DurableTask, now: number) {
+    if (!this.execution) return task;
+    const path = this.artifactFile(task);
+    if (existsSync(path)) return task;
+    const data = failedArtifact(task, now, {
+      error: task.lastError ?? "restart",
+    });
+    let wroteArtifact = false;
+    try {
+      return this.store.savepoint("durable_task_restart_artifact", () => {
+        const row = this.store.get<DurableTask>(
+          `UPDATE durable_tasks SET artifactPath=?, artifactSha256=?, artifactBytes=?,
+           artifactVersion=artifactVersion+1
+           WHERE id=? AND state='interrupted' AND artifactVersion=? RETURNING *`,
+          path,
+          sha256(data),
+          data.byteLength,
+          task.id,
+          task.artifactVersion,
+        );
+        if (!row) return task;
+        writeArtifact(path, data);
+        wroteArtifact = true;
+        return row;
+      });
+    } catch (error) {
+      if (wroteArtifact) rmSync(path, { force: true });
+      logFailure("Durable task restart artifact failed", error);
+      return task;
+    }
   }
 
   async stopRestartedRuns() {
