@@ -114,9 +114,8 @@ conversation. Failed attempts retry up to the attempt limit. A turn or wall-cloc
 budget stop interrupts the task. On startup, queued and running tasks are marked
 interrupted and the bot sends a restart notice to their origin.
 
-Each attempt may use `durable_tasks.max_turns` tool turns. `create` accepts an
-optional integer `maxTurns` from 1 up to that configured value, which stays the
-ceiling; any other value is refused. The task keeps it in `budgetTurns` for
+Each attempt defaults to `durable_tasks.max_turns` tool turns. `create` accepts
+an optional integer `maxTurns` from 1 to 50. The task keeps it in `budgetTurns` for
 every attempt, including after a retry or a rejection. Without it, `budgetTurns`
 is `0` and each attempt uses the configured value.
 

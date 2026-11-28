@@ -3202,7 +3202,13 @@ test("W6: create stores an optional maxTurns, the claim uses it, and out of rang
   const count = () =>
     app.store.all("SELECT id FROM durable_tasks WHERE conversationId=?", origin)
       .length;
-  for (const [index, maxTurns] of [0, -1, 4, 2.5].entries()) {
+  for (const [index, maxTurns] of [
+    0,
+    -1,
+    51,
+    2.5,
+    Number.MAX_SAFE_INTEGER + 1,
+  ].entries()) {
     const refused = await callDurableTask(app, origin, 10 + index, {
       action: "create",
       goal: `Refused ${index}`,
@@ -3210,14 +3216,20 @@ test("W6: create stores an optional maxTurns, the claim uses it, and out of rang
     });
     assert.equal(refused.isError, true, refused.text);
     assert.match(refused.text, /maxTurns/);
-    assert.match(refused.text, /durable_tasks\.max_turns/);
-    assert.match(refused.text, /\b3\b/);
+    assert.doesNotMatch(refused.text, /configured/);
+    assert.match(refused.text, /\b50\b/);
   }
-  assert.throws(() => app.durableTasks.create(origin, "Direct", undefined, 4), {
-    name: DurableTaskError.name,
-    message: /\b3\b.*durable_tasks\.max_turns/,
-  });
+  assert.throws(
+    () => app.durableTasks.create(origin, "Direct", undefined, 51),
+    {
+      name: DurableTaskError.name,
+      message: "maxTurns must be an integer from 1 to 50, the per-task ceiling",
+    },
+  );
   assert.equal(count(), 0);
+  const parameters = JSON.stringify(registeredTool(app)?.parameters);
+  assert.match(parameters, /from 1 to 50, the per-task ceiling/);
+  assert.match(parameters, /Omitted, each attempt uses 3/);
 
   const own = createdId(
     app,
@@ -3240,13 +3252,13 @@ test("W6: create stores an optional maxTurns, the claim uses it, and out of rang
       })
     ).text,
   );
-  const ceiling = app.durableTasks.create(origin, "At the ceiling", "k", 3);
+  const ceiling = app.durableTasks.create(origin, "At the ceiling", "k", 50);
   assert.equal(app.durableTasks.get(origin, own)?.budgetTurns, 1);
   assert.equal(app.durableTasks.get(origin, absent)?.budgetTurns, 0);
-  assert.equal(ceiling.budgetTurns, 3);
+  assert.equal(ceiling.budgetTurns, 50);
   // A replay with the same content returns the row; other content is refused.
   assert.deepEqual(
-    app.durableTasks.create(origin, "At the ceiling", "k", 3),
+    app.durableTasks.create(origin, "At the ceiling", "k", 50),
     ceiling,
   );
   assert.throws(
@@ -3323,4 +3335,90 @@ test("W7: a rejected task keeps its maxTurns on the requeue and the rerun is bou
     recorded: epoch + 60_000,
     body: NO_RUN_TEXT,
   });
+});
+
+for (const { label, override, stored, claimed } of [
+  { label: "above the default", override: 30, stored: 30, claimed: 30 },
+  { label: "omitted", override: undefined, stored: 0, claimed: 12 },
+  { label: "below the default", override: 2, stored: 2, claimed: 2 },
+  {
+    label: "stored above the ceiling",
+    override: undefined,
+    stored: 51,
+    claimed: 50,
+  },
+]) {
+  test(`claim uses ${claimed} turns when maxTurns is ${label}`, async (t) => {
+    const { app, faux } = await executionFixture(
+      t,
+      Array.from({ length: claimed }, (_, index) => toolTurn(`turn-${index}`)),
+      "durable_tasks: { max_turns: 12 }",
+    );
+    t.after(() => app.close());
+    const origin = await app.create();
+    const created = await callDurableTask(app, origin, 1, {
+      action: "create",
+      goal: "Use the task turn budget",
+      ...(override === undefined ? {} : { maxTurns: override }),
+    });
+    assert.equal(created.isError, false, created.text);
+    const id = createdId(app, origin, created.text);
+    const get = () => app.durableTasks.get(origin, id)!;
+    if (stored > claimed) {
+      app.store.run(
+        "UPDATE durable_tasks SET budgetTurns=? WHERE id=?",
+        stored,
+        id,
+      );
+    }
+    assert.equal(get().budgetTurns, stored);
+
+    await app.tasks.tick();
+    await settlementAccess(app.durableTasks).settlement;
+    assert.equal(get().lastError, "budget_turns");
+    assert.equal(faux.state.callCount, claimed);
+  });
+}
+
+test("a rejected task keeps an above-default maxTurns on its next attempt", async (t) => {
+  const maxTurns = 30;
+  const { app, faux, setTime } = await executionFixture(
+    t,
+    [
+      fauxAssistantMessage("First result"),
+      ...Array.from({ length: maxTurns }, (_, index) =>
+        toolTurn(`rerun-${index}`),
+      ),
+    ],
+    "durable_tasks: { max_turns: 12 }",
+  );
+  t.after(() => app.close());
+  const origin = await app.create();
+  const created = await callDurableTask(app, origin, 1, {
+    action: "create",
+    goal: "Keep the task turn budget",
+    maxTurns,
+  });
+  assert.equal(created.isError, false, created.text);
+  const id = createdId(app, origin, created.text);
+  const get = () => app.durableTasks.get(origin, id)!;
+  await app.tasks.tick();
+  await settlementAccess(app.durableTasks).settlement;
+  assert.equal(get().state, "ready_for_review");
+  const rejected = await callDurableTask(app, origin, 2, {
+    action: "reject",
+    id,
+    reason: "Try again",
+  });
+  assert.equal(rejected.isError, false, rejected.text);
+  assert.equal(get().state, "queued");
+  assert.equal(get().budgetTurns, maxTurns);
+
+  setTime(epoch + 60_000);
+  await app.tasks.tick();
+  await settlementAccess(app.durableTasks).settlement;
+  assert.equal(get().lastError, "budget_turns");
+  assert.equal(get().attempts, 2);
+  assert.equal(faux.state.callCount, 1 + maxTurns);
+  assert.equal(get().budgetTurns, maxTurns);
 });

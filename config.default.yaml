@@ -289,8 +289,8 @@ interactive_turn_budget_seconds: 180
 
 # Durable task execution limits. Read at startup.
 durable_tasks:
-  # Tool rounds per attempt, from 1 to 50. A task created with maxTurns uses
-  # its own limit, never above this one.
+  # Default tool rounds per attempt, from 1 to 50. A task can override this
+  # default with its own maxTurns from 1 to 50.
   max_turns: 12
   # Wall clock budget per attempt in milliseconds.
   wall_clock_ms: 900000

@@ -209,9 +209,11 @@ test("the assistant policy tells the model to drive durable tasks from ordinary 
         "A durable task may dispatch a code job with writes=true.",
         "The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.",
         "Never ask the user to type tool syntax or an argument name, and never tell the user a `durable_task action=...` command to paste.",
-        "When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create, never above the configured ceiling.",
+        "When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create up to the ceiling of 50 turns per attempt.",
+        "The configured budget applies when maxTurns is omitted and defaults to 12 turns per attempt.",
       ])
         assert.ok(text.includes(sentence), `${phoneGateway}: ${text}`);
+      assert.doesNotMatch(text, /configured ceiling/);
     } finally {
       await app.close();
       await rm(dir, { recursive: true, force: true });
