@@ -620,6 +620,81 @@ test("the scheduler consumes a returned job result in the claim that starts its 
   );
 });
 
+test("a late job result revives a task in review and its next run replaces the review version", async (t) => {
+  const waiting = "Waiting for the dispatched job";
+  const result = '"The job fixed the parser"';
+  const { app, setTime } = await executionFixture(t, [
+    fauxAssistantMessage(waiting),
+    fauxAssistantMessage("The parser is fixed and ready for review"),
+  ]);
+  t.after(() => app.close());
+  const origin = await app.create();
+  bindOrigin(app, origin);
+  const task = app.durableTasks.create(origin, "Fix the parser");
+  const get = () => app.durableTasks.get(origin, task.id)!;
+  const notices = () =>
+    app.store.all<RequestRow>(
+      "SELECT * FROM requests WHERE conversationId=? AND source='system' ORDER BY rowid",
+      origin,
+    );
+
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().state, "ready_for_review"));
+  const first = get();
+  assert.equal(first.artifactVersion, 1);
+  assert.ok(first.artifactPath);
+  const firstContent = await readFile(first.artifactPath, "utf8");
+  assert.ok(firstContent.endsWith(`${waiting}\n`));
+  const firstNotice = assertTerminalNotice(app, first, "42").request;
+
+  setTime(epoch + 240_000);
+  app.durableTasks.receiveJobResult(task.id, result);
+  const queued = get();
+  assert.equal(queued.state, "queued");
+  assert.equal(queued.pendingInput, result);
+  assert.equal(queued.attempts, first.attempts);
+  assert.equal(queued.artifactPath, first.artifactPath);
+  assert.equal(queued.artifactVersion, first.artifactVersion);
+  assert.equal(queued.artifactSha256, first.artifactSha256);
+  assert.equal(queued.artifactBytes, first.artifactBytes);
+  assert.equal(await readFile(first.artifactPath, "utf8"), firstContent);
+  assert.deepEqual(notices(), [firstNotice]);
+
+  await app.tasks.tick();
+  assert.equal(get().pendingInput, null);
+  const request = app.store.get<RequestRow>(
+    "SELECT * FROM requests WHERE requestId=?",
+    `durable-task:${task.id}:2`,
+  );
+  assert.ok(request);
+  assert.ok(request.text.includes(result));
+  assert.equal(request.conversationId, first.runConversationId);
+
+  await waitFor(() => assert.equal(get().state, "ready_for_review"));
+  const second = get();
+  assert.equal(second.artifactVersion, 2);
+  assert.ok(second.artifactPath);
+  assert.notEqual(second.artifactPath, first.artifactPath);
+  assert.match(
+    await readFile(second.artifactPath, "utf8"),
+    /The parser is fixed/,
+  );
+  assert.equal(await readFile(first.artifactPath, "utf8"), firstContent);
+  assert.deepEqual(notices(), [
+    firstNotice,
+    assertTerminalNotice(app, second, "42").request,
+  ]);
+
+  const stale = await callDurableTask(app, origin, 1, {
+    action: "accept",
+    id: task.id,
+    artifactVersion: first.artifactVersion,
+  });
+  assert.equal(stale.isError, true, stale.text);
+  assert.match(stale.text, /current.*version.*\b2\b/i);
+  assert.deepEqual(get(), second);
+});
+
 test("retry waits for nextRun, reuses its execution conversation, and stops at maxAttempts", async (t) => {
   const { app, options, setTime } = await executionFixture(t, [
     failure,

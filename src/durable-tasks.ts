@@ -659,10 +659,12 @@ export class DurableTasks {
     if (!this.execution) return;
     const now = this.clock();
     const input = text.slice(0, DURABLE_TASK_GOAL_MAX);
+    // A review artifact can predate the job result. Done and cancelled are
+    // terminal. Interrupted preserves failure evidence for the owner's decision.
     // Time spent waiting for the external job does not spend the next run's budget.
     const requeued = this.store.run(
       `UPDATE durable_tasks SET state='queued', pendingInput=?, nextRun=?, updatedAt=?, deadlineAt=?
-       WHERE id=? AND state='running'`,
+       WHERE id=? AND state IN ('running','ready_for_review')`,
       input,
       now,
       now,

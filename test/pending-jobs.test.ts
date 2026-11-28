@@ -284,6 +284,7 @@ async function taskJobFixture() {
   return {
     ...f,
     task,
+    tasks,
     now,
     getTask: () => tasks.get(conversationId, task.id),
     complete: async (runId: string, result: string, taskId?: string) => {
@@ -347,19 +348,42 @@ test("a second terminal delivery overwrites the queued result without requeuing 
   assert.equal(f.getTask()?.deadlineAt, deadlineAt);
 });
 
-for (const state of ["done", "cancelled", "ready_for_review"]) {
+test("two terminal deliveries revive only the attributed task in review and keep the latest result", async (t) => {
+  const f = await taskJobFixture();
+  t.after(f.close);
+  f.tasks.transition(f.task.conversationId, f.task.id, "ready_for_review");
+  const unrelated = [f.task.conversationId, "8"].map((conversationId) => {
+    const task = f.tasks.create(conversationId, f.task.goal);
+    f.tasks.transition(conversationId, task.id, "running");
+    return f.tasks.transition(conversationId, task.id, "ready_for_review");
+  });
+
+  await f.complete("cj-first", "first result", f.task.id);
+  assert.equal(f.getTask()?.state, "queued");
+  assert.equal(f.getTask()?.pendingInput, '"first result"');
+  await f.complete("cj-second", "latest result", f.task.id);
+  assert.equal(f.getTask()?.state, "queued");
+  assert.equal(f.getTask()?.pendingInput, '"latest result"');
+  assert.equal(f.submissions.length, 2);
+  for (const task of unrelated)
+    assert.deepEqual(f.tasks.get(task.conversationId, task.id), task);
+});
+
+for (const state of ["done", "cancelled", "interrupted"]) {
   test(`a terminal delivery leaves a ${state} durable task unchanged`, async (t) => {
     const f = await taskJobFixture();
     t.after(f.close);
     f.store.run(
-      "UPDATE durable_tasks SET state=? WHERE id=?",
+      "UPDATE durable_tasks SET state=?,lastError=? WHERE id=?",
       state,
+      state === "interrupted" ? "Execution failed" : null,
       f.task.id,
     );
     const before = f.getTask();
     await f.complete("cj-late", "late result", f.task.id);
     assert.equal(f.submissions.length, 1);
     assert.deepEqual(f.getTask(), before);
+    assert.equal(f.getTask()?.pendingInput, null);
   });
 }
 
