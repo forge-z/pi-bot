@@ -1012,7 +1012,7 @@ test(
 );
 
 test(
-  "Memory setup selects Internal Advanced with a provider, cancels safely and returns to Markdown",
+  "Memory setup selects OpenAI for Internal Advanced, cancels safely and returns to Markdown",
   { skip: !hasPty },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "pi-setup-memory-advanced-"));
@@ -1021,7 +1021,6 @@ test(
     const original =
       "# keep this exactly\nmemory:\n  enabled: false\n  curator_model: {provider: faux, model_id: cheap}\n";
     await writeFile(config, original);
-    const provider = "Embeddings provider (gemini or openai): ";
     const output = await runSetup(
       dir,
       [
@@ -1033,15 +1032,17 @@ test(
             return "2";
           },
         ],
-        [provider, "claude"],
-        [save, "2"],
-        [provider, "openai"],
-        [save, "s"],
+        [
+          save,
+          (transcript) => {
+            assert.match(transcript, /Internal Advanced \(openai\)/);
+            return "s";
+          },
+        ],
         [main, "q"],
       ],
       { CONFIG_FILE: config, OPENAI_API_KEY: "fixture-openai-key" },
     );
-    assert.match(output, /Enter gemini or openai/);
     assert.match(output, /OPENAI_API_KEY/);
     assert.match(output, /lexical only/);
     assert.match(output, /Memory settings saved/);
@@ -1057,8 +1058,7 @@ test(
       dir,
       [
         [main, "7"],
-        [save, "2"],
-        [provider, ""],
+        [save, "1"],
         [save, "b"],
         [main, "q"],
       ],

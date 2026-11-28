@@ -2602,17 +2602,16 @@ function memoryLabel(memory) {
     memory.backend === "executor"
       ? `Executor Bot Memory: ${memory.app}`
       : memory.backend === "advanced"
-        ? advancedMemoryLabel(memory.provider)
+        ? advancedMemoryLabel()
         : "Internal Markdown";
   return memory.enabled ? backend : `disabled, ${backend}`;
 }
 
-function advancedMemoryLabel(provider) {
-  const keyEnv = provider === "gemini" ? "GEMINI_API_KEY" : "OPENAI_API_KEY";
-  const missing = process.env[keyEnv]?.trim()
+function advancedMemoryLabel() {
+  const missing = process.env.OPENAI_API_KEY?.trim()
     ? ""
-    : `, lexical only (no ${keyEnv} set)`;
-  return `Internal Advanced (${provider}${missing})`;
+    : ", lexical only (no OPENAI_API_KEY set)";
+  return `Internal Advanced (openai${missing})`;
 }
 
 async function verifyMemoryApp(app) {
@@ -2684,22 +2683,10 @@ async function memoryMenu(readline) {
       }
     } else if (action === "local") draft = { backend: "local" };
     else if (action === "advanced") {
-      const provider = (
-        await readline.question("Embeddings provider (gemini or openai): ")
-      )
-        .trim()
-        .toLowerCase();
-      if (!provider) continue;
-      if (provider !== "gemini" && provider !== "openai") {
-        console.log("Enter gemini or openai.");
-        continue;
-      }
-      const keyEnv =
-        provider === "gemini" ? "GEMINI_API_KEY" : "OPENAI_API_KEY";
       console.log(
-        `Facts stay in the local SQLite store on the volume. Recall sends only the search query, and only the fact being stored, to the official ${provider} embeddings API over HTTPS, never credentials or history. Set ${keyEnv} in the environment for embeddings; without it, recall is lexical only.`,
+        "Facts stay in the local SQLite store on the volume. The bot sends only the search query or the fact being stored to the official OpenAI embeddings API over HTTPS. Set OPENAI_API_KEY in the environment for embeddings. Without it, recall is lexical only.",
       );
-      draft = { backend: "advanced", provider };
+      draft = { backend: "advanced", provider: "openai" };
     } else if (action === "executor") {
       draft = undefined;
       const app = await readline.question("App slug (Enter cancels): ");
