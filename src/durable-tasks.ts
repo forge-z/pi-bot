@@ -15,10 +15,15 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   BACKGROUND_CONTEXT as context,
+  type Context,
   withAbortSignal,
 } from "@earendil-works/chord/context";
+import { copyJson } from "@earendil-works/chord/json";
 import {
+  AgentDoc,
   ConversationIdle,
+  InboxDoc,
+  type AgentState,
   type Conversation,
   type EntryId,
   type Submission,
@@ -72,6 +77,7 @@ const COLUMNS = {
 };
 const MAX_TIMER_MS = 2_147_483_647;
 const BUDGET_TIMEOUT = "budget_timeout";
+const BUDGET_SUMMARY_MS = 30_000;
 const MAX_ARTIFACT_TEXT_BYTES = 512 * 1024;
 /** Body of a failed run's artifact when its entries were read and held no assistant text. */
 const NO_RUN_TEXT = "[A execução não produziu texto.]";
@@ -180,9 +186,8 @@ function doneArtifact(task: Attempt, finished: number, text: string) {
 }
 
 /**
- * Artifact of an attempt that ended without an answer. It says so first, with
- * the reason worded as the notices word it and the elapsed time when known,
- * then gives the assistant text the run wrote, or one line saying there is none.
+ * Artifact of an attempt that did not finish within its budget or failed.
+ * The reason uses the notice's wording, followed by the summary or saved text.
  */
 function failedArtifact(
   task: DurableTask,
@@ -944,6 +949,7 @@ export class DurableTasks {
   ) {
     const timeout = new AbortController();
     const { signal } = this.shutdown;
+    const runContext = withAbortSignal(signal, context);
     const waitContext = withAbortSignal(
       AbortSignal.any([signal, timeout.signal]),
       context,
@@ -963,7 +969,7 @@ export class DurableTasks {
     let submission: Submission | undefined;
     let entry: EntryId | undefined;
     try {
-      submission = await runtime.harness.submission(submissionId, waitContext);
+      submission = await runtime.harness.submission(submissionId, runContext);
       if (!submission)
         throw new DurableTaskError("Missing execution submission");
       const result = await submission.wait(waitContext);
@@ -989,28 +995,151 @@ export class DurableTasks {
     }
     if (signal.aborted) return;
     const timedOut = timeout.signal.aborted || this.clock() >= task.deadlineAt;
-    if (outcome.kind === "done" && !timedOut) {
-      this.settle(task, outcome);
+    if (!timedOut && outcome.kind !== "budget") {
+      const result =
+        outcome.kind === "done"
+          ? outcome
+          : {
+              ...outcome,
+              text: await this.runText(
+                runtime,
+                conversation,
+                submission,
+                entry,
+              ),
+            };
+      if (!signal.aborted) this.settle(task, result);
       return;
     }
-    // A run that ends without an answer still leaves the text it wrote.
+
+    const summarySignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(BUDGET_SUMMARY_MS),
+    ]);
+    const summaryContext = withAbortSignal(summarySignal, context);
+    // Free the conversation for the final input and let the abort commit any
+    // streamed text before reading the original attempt's evidence.
+    if (timedOut) await this.abortBudgetRun(conversation, summaryContext, true);
     const text =
       outcome.kind === "done"
         ? outcome.text
         : await this.runText(runtime, conversation, submission, entry);
     if (signal.aborted) return;
-    this.settle(
-      task,
-      timedOut || outcome.kind === "done"
-        ? { kind: "budget", error: BUDGET_TIMEOUT, text }
-        : { ...outcome, text },
-    );
-    if (!timedOut) return;
+
+    const error =
+      !timedOut && outcome.kind === "budget" ? outcome.error : BUDGET_TIMEOUT;
+    const summary =
+      submission && !summarySignal.aborted
+        ? await this.budgetSummary(
+            task,
+            conversation,
+            runtime,
+            submissionId,
+            summaryContext,
+          )
+        : undefined;
+    if (!signal.aborted)
+      this.settle(task, { kind: "budget", error, text: summary || text });
+  }
+
+  private async abortBudgetRun(
+    conversation: Conversation,
+    callContext: Context,
+    background: boolean,
+  ) {
     await conversation
-      .abort(withAbortSignal(signal, context), { background: true })
+      .abort(callContext, { background })
       .catch((error: unknown) => {
-        if (!signal.aborted) logFailure("Durable task abort failed", error);
+        if (!this.shutdown.signal.aborted)
+          logFailure("Durable task abort failed", error);
       });
+  }
+
+  private async budgetSummary(
+    task: Attempt,
+    conversation: Conversation,
+    runtime: Execution["runtime"],
+    submissionId: SubmissionId,
+    summaryContext: Context,
+  ) {
+    try {
+      const admitted = await conversation.commit(async (tx) => {
+        // The summary belongs to this attempt, never to queued chat or job inputs.
+        const inbox = await tx.doc(InboxDoc, conversation.id);
+        if (
+          (await tx.submission(submissionId))?.entry === undefined ||
+          inbox.items.some((item) => item.mode !== "write") ||
+          !this.store.get(
+            "SELECT 1 FROM durable_tasks WHERE id=? AND state='running' AND attempts=?",
+            task.id,
+            task.attempts,
+          )
+        )
+          return;
+        const id = await conversation.admit(tx, {
+          type: "input",
+          whenBusy: "reject",
+          content:
+            "The task budget is spent. No tool calls will be accepted. Reply with the final summary of what you found so far, in prose based only on the work already in this conversation. If you have no findings to report, leave the reply empty.",
+        });
+        const agent = await tx.doc(AgentDoc, conversation.id);
+        const previous = copyJson(
+          {
+            modelTools: agent.modelTools,
+            maxTurns: agent.maxTurns,
+            compaction: agent.compaction,
+          },
+          { omitUndefinedProperties: true },
+        ) as Pick<AgentState, "modelTools" | "maxTurns" | "compaction">;
+        // Pi rejects calls it did not offer. If the model tries anyway, the
+        // refused round exhausts maxTurns before any further generation.
+        agent.modelTools = [];
+        agent.maxTurns = 1;
+        agent.compaction = { enabled: false };
+        return { id, previous };
+      }, summaryContext);
+      if (!admitted) return;
+
+      let submission: Submission | undefined;
+      let result: Awaited<ReturnType<Submission["wait"]>> | undefined;
+      try {
+        submission = await runtime.harness.submission(
+          admitted.id,
+          summaryContext,
+        );
+        if (!submission)
+          throw new DurableTaskError("Missing budget summary submission");
+        result = await submission.wait(summaryContext);
+      } catch (error) {
+        await this.abortBudgetRun(
+          conversation,
+          withAbortSignal(AbortSignal.timeout(BUDGET_SUMMARY_MS), context),
+          false,
+        );
+        if (!summaryContext.abortSignal?.aborted)
+          logFailure("Durable task budget summary failed", error);
+      } finally {
+        // Restore only the settings the summary changed, including unset filters.
+        await conversation.commit(async (tx) => {
+          const agent = await tx.doc(AgentDoc, conversation.id);
+          delete agent.modelTools;
+          delete agent.maxTurns;
+          delete agent.compaction;
+          Object.assign(agent, admitted.previous);
+        }, context);
+      }
+      return result?.status === "done" && result.answer !== undefined
+        ? await runtime.readAssistantAnswer(
+            conversation,
+            result.answer,
+            withAbortSignal(this.shutdown.signal, context),
+          )
+        : await this.runText(runtime, conversation, submission, result?.entry);
+    } catch (error) {
+      if (!summaryContext.abortSignal?.aborted)
+        logFailure("Durable task budget summary failed", error);
+      return undefined;
+    }
   }
 
   /**
@@ -1071,12 +1200,10 @@ export class DurableTasks {
     const now = this.clock();
     const retry =
       outcome.kind === "failure" && task.attempts < task.maxAttempts;
-    const state =
-      outcome.kind === "done"
-        ? "ready_for_review"
-        : retry
-          ? "queued"
-          : "interrupted";
+    const ready =
+      outcome.kind === "done" ||
+      (outcome.kind === "budget" && evidence && !!outcome.text?.trim());
+    const state = ready ? "ready_for_review" : retry ? "queued" : "interrupted";
     const path = evidence ? this.artifactFile(task) : null;
     const data = !path
       ? null
@@ -1105,7 +1232,7 @@ export class DurableTasks {
           now,
           outcome.kind === "done" ? null : outcome.error,
           retry ? now + Math.min(60_000 * task.attempts, 3_600_000) : null,
-          outcome.kind === "done" ? 1 : 0,
+          ready ? 1 : 0,
           path,
           data ? sha256(data) : null,
           data?.byteLength ?? null,
