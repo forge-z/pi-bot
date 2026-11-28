@@ -113,6 +113,7 @@ Consulte [os manifestos de jobs e a configuração do sandbox](docs/jobs.md).
 
 Peça na conversa para criar uma tarefa durável com um objetivo ou para redirecionar uma tarefa em andamento pelo ID.
 Revise o artefato em Markdown e aceite a versão atual, ou rejeite o resultado com um motivo para solicitar outra tentativa.
+Uma tarefa interrompida pode ser rejeitada do mesmo jeito para rodar de novo.
 Jobs de código disparados por uma tarefa enviam atualizações à conversa de origem. Consulte [os fluxos de trabalho com tarefas duráveis](docs/durable-tasks.md).
 
 ## Segurança

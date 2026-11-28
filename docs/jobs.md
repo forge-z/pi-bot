@@ -110,9 +110,11 @@ A poller tick that throws is recorded on `health().last_tick_error` and logged a
 The `durable_task` tool creates, lists, shows, steers, accepts, and rejects
 tasks in the calling conversation.
 The scheduler claims one due task at a time and runs its goal in a separate
-conversation. Failed attempts retry up to the attempt limit. On startup, queued
-and running tasks are marked interrupted and the bot sends a restart notice to
-their origin.
+conversation. Failed attempts retry up to the attempt limit. On startup,
+running tasks are marked interrupted and the bot sends a restart notice to
+their origin. Queued tasks stay queued: one whose next run is unset or later
+is due again at startup, so the next scheduler tick claims it. The last attempt
+of a queued task, if one is still pending, is withdrawn rather than replayed.
 
 Each attempt defaults to `durable_tasks.max_turns` tool turns. `create` accepts
 an optional integer `maxTurns` from 1 to 50. The task keeps it in `budgetTurns` for
@@ -161,8 +163,7 @@ and `Tempo decorrido:` when the elapsed time is known, then `Task`, `State`,
 assistant text the run already wrote, under the same cap. With
 no text it is one line: `[A execução não produziu texto.]`, or
 `[O texto da execução não está disponível.]` where the run is not read, as at
-startup. The startup scan never replaces a file already at the attempt's path,
-so a queued task keeps the artifact its last attempt left.
+startup. The startup scan never replaces a file already at the attempt's path.
 
 The additive columns in `durable_tasks` describe the latest recorded artifact.
 
@@ -184,7 +185,10 @@ Use `accept` with the task `id` and current `artifactVersion` to mark the task
 version. A stale version or a repeated acceptance is refused. Use `reject`
 with the task `id` and a non-empty `reason` of up to 200 characters to queue
 the task for another run in 60 seconds. The task records the reason and keeps
-its attempt count and existing artifact. Tasks awaiting review stay in
+its attempt count and existing artifact. `reject` also accepts an `interrupted`
+task the same way, so the owner can retry it: the next run is the next attempt
+and its artifact the next version, and earlier files stay. `reject` refuses
+every other state, and `accept` takes only `ready_for_review`. Tasks awaiting review stay in
 `ready_for_review` across restarts and are skipped by the scheduler.
 
 Use `steer` with the task `id` and a non-empty `message` of up to 4000

@@ -138,9 +138,19 @@ test("a transition outside the current transition table is refused", async (t) =
   assert.deepEqual(tasks.get("1", task.id), task);
 });
 
-test("the resume scan interrupts only queued and running tasks and is then a no-op", async (t) => {
+test("the boot sweep keeps a queued task queued and claimable, interrupts a running one, and is then a no-op", async (t) => {
   const { tasks, store, setTime } = await fixture(t);
   const queued = tasks.create("1", "Queued goal");
+  // A retry backoff or rejection delay set before the restart.
+  const backedOff = tasks.create("1", "Backed off goal");
+  store.run(
+    "UPDATE durable_tasks SET nextRun=? WHERE id=?",
+    epoch + 3_600_000,
+    backedOff.id,
+  );
+  // A job result requeued it before the restart: already due.
+  const due = tasks.create("1", "Due goal");
+  store.run("UPDATE durable_tasks SET nextRun=? WHERE id=?", epoch, due.id);
   const running = tasks.create("2", "Running goal");
   store.run("UPDATE durable_tasks SET state='running' WHERE id=?", running.id);
   const untouched = [
@@ -157,11 +167,12 @@ test("the resume scan interrupts only queued and running tasks and is then a no-
     );
     return tasks.get("2", task.id);
   });
+  const dueRow = tasks.get("1", due.id);
   setTime(epoch + 1000);
   const changed = tasks.resumeOnBoot();
   assert.deepEqual(
-    changed.map((task) => task.id).sort(),
-    [queued.id, running.id].sort(),
+    changed.map((task) => task.id),
+    [running.id],
   );
   for (const row of changed) {
     assert.equal(row.state, "interrupted");
@@ -169,14 +180,35 @@ test("the resume scan interrupts only queued and running tasks and is then a no-
     assert.equal(row.updatedAt, epoch + 1000);
     assert.deepEqual(tasks.get(row.conversationId, row.id), row);
   }
+  for (const task of [queued, backedOff]) {
+    const row = tasks.get("1", task.id)!;
+    assert.deepEqual(
+      { ...row },
+      { ...task, nextRun: epoch + 1000 },
+      "still queued, nothing but nextRun changed",
+    );
+  }
+  assert.deepEqual(tasks.get("1", due.id), dueRow);
   for (const row of untouched) {
     assert.ok(row);
     assert.deepEqual(tasks.get("2", row.id), row);
   }
+  // The claim query the tick runs takes every surviving queued task.
+  const claimable = store
+    .all<{ id: string }>(
+      "SELECT id FROM durable_tasks WHERE state='queued' AND (nextRun IS NULL OR nextRun<=?)",
+      epoch + 1000,
+    )
+    .map(({ id }) => id)
+    .sort();
+  assert.deepEqual(claimable, [queued.id, backedOff.id, due.id].sort());
+  const afterFirst = store.all("SELECT * FROM durable_tasks ORDER BY id");
   setTime(epoch + 2000);
   assert.deepEqual(tasks.resumeOnBoot(), []);
-  for (const row of changed)
-    assert.deepEqual(tasks.get(row.conversationId, row.id), row);
+  assert.deepEqual(
+    store.all("SELECT * FROM durable_tasks ORDER BY id"),
+    afterFirst,
+  );
 });
 
 test("runtime open adds durable_tasks to a pre-slice database and preserves unrelated rows", async (t) => {
@@ -1264,6 +1296,104 @@ test("reject requires a bounded reason and queues the same task for a minute lat
   assert.deepEqual(get(), queued);
 });
 
+test("refaça on an interrupted task queues it again and the next run writes v2 while v1 stays intact", async (t) => {
+  const held = heldResponse();
+  const run = await executionFixture(t, [held.response]);
+  let app = run.app;
+  try {
+    const origin = await app.create();
+    const task = app.durableTasks.create(origin, "Survive the deploy");
+    await app.tasks.tick();
+    await waitFor(() => assert.equal(run.faux.state.callCount, 1));
+    await app.close();
+    held.release();
+    run.faux.setResponses([fauxAssistantMessage("Second result")]);
+    run.setTime(epoch + 5_000);
+    app = await Runtime.open(run.options);
+    const get = () => app.durableTasks.get(origin, task.id)!;
+    const interrupted = get();
+    assert.equal(interrupted.state, "interrupted");
+    assert.equal(interrupted.attempts, 1);
+    assert.equal(interrupted.artifactVersion, 1);
+    const dir = artifactDir(run.options.dir, task.id);
+    const firstPath = join(dir, "1.md");
+    assert.equal(interrupted.artifactPath, firstPath);
+    const firstContent = await readFile(firstPath, "utf8");
+
+    run.setTime(epoch + 6_000);
+    const short = task.id.slice(0, 8);
+    const rejected = await callDurableTask(app, origin, 1, {
+      action: "reject",
+      id: short,
+      reason: "Tente de novo",
+    });
+    assert.equal(rejected.isError, false, rejected.text);
+    assert.equal(
+      rejected.text,
+      `Tarefa ${short} de volta à fila; ela roda de novo em cerca de um minuto e o motivo fica registrado.`,
+    );
+    assert.deepEqual(
+      { ...get() },
+      {
+        ...interrupted,
+        state: "queued",
+        lastError: "rejected: Tente de novo",
+        updatedAt: epoch + 6_000,
+        nextRun: epoch + 66_000,
+      },
+    );
+
+    run.setTime(epoch + 66_000);
+    await app.tasks.tick();
+    await waitFor(() => assert.equal(get().state, "ready_for_review"));
+    assert.equal(get().attempts, interrupted.attempts + 1);
+    assert.equal(get().artifactVersion, 2);
+    assert.equal(get().artifactPath, join(dir, "2.md"));
+    assert.match(await readFile(join(dir, "2.md"), "utf8"), /Second result/);
+    assert.equal(await readFile(firstPath, "utf8"), firstContent);
+    assert.deepEqual((await readdir(dir)).sort(), ["1.md", "2.md"]);
+  } finally {
+    held.release();
+    await app.close();
+  }
+});
+
+test("refaça is still refused on done, cancelled, queued and running with the existing text", async (t) => {
+  const { app, origin, id, get } = await reviewFixture(t);
+  for (const state of ["done", "cancelled", "queued", "running"]) {
+    app.store.run("UPDATE durable_tasks SET state=? WHERE id=?", state, id);
+    const before = get();
+    const refused = await callDurableTask(app, origin, 1, {
+      action: "reject",
+      id: id.slice(0, 8),
+      reason: "Again",
+    });
+    assert.equal(refused.isError, true, refused.text);
+    assert.equal(
+      refused.text,
+      `Durable task is ${state}. Review requires ready_for_review.`,
+    );
+    assert.deepEqual(get(), before);
+  }
+});
+
+test("accept on an interrupted task is still refused", async (t) => {
+  const { app, origin, id, get } = await reviewFixture(t);
+  app.store.run("UPDATE durable_tasks SET state='interrupted' WHERE id=?", id);
+  const before = get();
+  const refused = await callDurableTask(app, origin, 1, {
+    action: "accept",
+    id,
+    artifactVersion: before.artifactVersion,
+  });
+  assert.equal(refused.isError, true, refused.text);
+  assert.equal(
+    refused.text,
+    "Durable task is interrupted. Review requires ready_for_review.",
+  );
+  assert.deepEqual(get(), before);
+});
+
 test("accept and reject cannot see or change tasks in another conversation", async (t) => {
   const { app, id, get } = await reviewFixture(t);
   const foreign = await app.create();
@@ -1524,6 +1654,90 @@ test("boot interrupts a running durable task and does not replay or pick it agai
   }
 });
 
+test("a queued durable task survives a restart and the next tick runs it", async (t) => {
+  const run = await executionFixture(t, []);
+  let app = run.app;
+  try {
+    const origin = await app.create();
+    const task = app.durableTasks.create(origin, "Run me after the deploy");
+    await app.close();
+    run.faux.setResponses([fauxAssistantMessage("Ran after restart")]);
+    run.setTime(epoch + 5_000);
+    app = await Runtime.open(run.options);
+    assert.deepEqual(
+      { ...app.durableTasks.get(origin, task.id) },
+      { ...task, nextRun: epoch + 5_000 },
+    );
+    await app.tasks.tick();
+    await waitFor(() =>
+      assert.equal(
+        app.durableTasks.get(origin, task.id)?.state,
+        "ready_for_review",
+      ),
+    );
+    const done = app.durableTasks.get(origin, task.id)!;
+    assert.equal(done.attempts, 1);
+    assert.equal(done.artifactVersion, 1);
+    assert.match(
+      await readFile(done.artifactPath!, "utf8"),
+      /Ran after restart/,
+    );
+    assert.equal(run.faux.state.callCount, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a task a job result requeued keeps its input across a restart and its stale attempt is not replayed", async (t) => {
+  const held = heldResponse();
+  const run = await executionFixture(t, [held.response]);
+  let app = run.app;
+  try {
+    const origin = await app.create();
+    const task = app.durableTasks.create(origin, "Wait for the job");
+    await app.tasks.tick();
+    await waitFor(() => assert.equal(run.faux.state.callCount, 1));
+    app.durableTasks.receiveJobResult(task.id, "Job output");
+    const requeued = app.durableTasks.get(origin, task.id)!;
+    assert.equal(requeued.state, "queued");
+    assert.equal(requeued.pendingInput, "Job output");
+    await app.close();
+    held.release();
+    run.faux.setResponses([fauxAssistantMessage("Used the job output")]);
+    app = await Runtime.open(run.options);
+    assert.deepEqual(app.durableTasks.get(origin, task.id), requeued);
+    const runId = requeued.runConversationId!;
+    assert.equal(
+      app.store.get<{ status: string }>(
+        "SELECT status FROM requests WHERE conversationId=? AND requestId=?",
+        runId,
+        `durable-task:${task.id}:1`,
+      )?.status,
+      "unanswered",
+    );
+    await (await app.conversation(runId)).waitForIdle(context);
+    assert.equal(run.faux.state.callCount, 1, "the stale attempt never ran");
+    await app.tasks.tick();
+    await waitFor(() =>
+      assert.equal(
+        app.durableTasks.get(origin, task.id)?.state,
+        "ready_for_review",
+      ),
+    );
+    const done = app.durableTasks.get(origin, task.id)!;
+    assert.equal(done.attempts, 2);
+    assert.equal(done.pendingInput, null);
+    assert.match(
+      await readFile(done.artifactPath!, "utf8"),
+      /Used the job output/,
+    );
+    assert.equal(run.faux.state.callCount, 2);
+  } finally {
+    held.release();
+    await app.close();
+  }
+});
+
 test("the registered durable_task tool scopes, bounds and deduplicates calls", async (t) => {
   const dir = await temp(t);
   let now = epoch;
@@ -1615,6 +1829,8 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
       foreign,
       "Another conversation's goal",
     );
+    // Running when the process stops: the restart interrupts them all.
+    app.store.run("UPDATE durable_tasks SET state='running'");
 
     await app.close();
     app = await Runtime.open(options);
@@ -3196,7 +3412,7 @@ test("W2: wall clock expiry aborts the live run and saves a final summary for re
   assert.deepEqual(get(), row);
 });
 
-test("W3: the restart scan leaves a failure artifact on each task it interrupts and never replaces an attempt's file", async (t) => {
+test("W3: the restart scan leaves a failure artifact on the running task it interrupts and keeps queued tasks and their files", async (t) => {
   const held = heldResponse();
   const run = await executionFixture(t, [
     fauxAssistantMessage("Reviewed result"),
@@ -3230,31 +3446,26 @@ test("W3: the restart scan leaves a failure artifact on each task it interrupts 
     run.setTime(epoch + 5_000);
     app = await Runtime.open(run.options);
     const get = (id: string) => app.durableTasks.get(origin, id)!;
-    for (const id of [rejected.id, running.id, queued.id]) {
-      assert.equal(get(id).state, "interrupted");
-      assert.equal(get(id).lastError, "restart");
-    }
+    assert.equal(get(running.id).state, "interrupted");
+    assert.equal(get(running.id).lastError, "restart");
     await assertFailureArtifact(get(running.id), run.options.dir, 1, {
       reason: "reinício do serviço",
       attempt: 1,
       recorded: epoch + 5_000,
       body: RUN_TEXT_UNAVAILABLE,
     });
-    await assertFailureArtifact(get(queued.id), run.options.dir, 1, {
-      reason: "reinício do serviço",
-      attempt: 0,
-      recorded: epoch + 5_000,
-      body: RUN_TEXT_UNAVAILABLE,
+    // Queued tasks stay queued, due at boot, and write no restart artifact.
+    assert.deepEqual(
+      { ...get(queued.id) },
+      { ...queued, nextRun: epoch + 5_000 },
+    );
+    await assert.rejects(stat(artifactDir(run.options.dir, queued.id)), {
+      code: "ENOENT",
     });
-    // The rejected task keeps its reviewed file as its evidence.
+    // The rejected task keeps its reviewed file as its current artifact.
     assert.deepEqual(
       { ...get(rejected.id) },
-      {
-        ...rejectedRow,
-        state: "interrupted",
-        lastError: "restart",
-        updatedAt: epoch + 5_000,
-      },
+      { ...rejectedRow, nextRun: epoch + 5_000 },
     );
     assert.equal(
       await readFile(rejectedRow.artifactPath!, "utf8"),
@@ -3272,7 +3483,7 @@ test("W3: the restart scan leaves a failure artifact on each task it interrupts 
       shown.text,
     );
 
-    // A second boot finds nothing to interrupt and writes nothing.
+    // A second boot finds nothing to interrupt or re-arm and writes nothing.
     const rows = [rejected.id, running.id, queued.id].map(get);
     await app.close();
     run.setTime(epoch + 9_000);

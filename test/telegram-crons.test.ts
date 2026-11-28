@@ -184,6 +184,10 @@ async function fixture(envelope = false) {
     failEdits() {
       editFails = true;
     },
+    /** A transport without editMessage, like one that cannot edit at all. */
+    dropEdits() {
+      delete transport.editMessage;
+    },
     async restart() {
       await bot.drain();
       await app.close();
@@ -575,6 +579,192 @@ test("/crons runs a schedule now, marks it manual and does not reschedule", asyn
     await f.click(f.token(/Run now/));
     assert.match(f.views.at(-1)!.text, /already in progress/);
     assert.equal(f.app.tasks.runs(f.task.id).length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+/** Opens the create prompt and returns its message id. */
+async function openDraft(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.send("/crons");
+  await f.click(f.token(/Create schedule/));
+  const prompt = f.views.at(-1)!;
+  assert.equal(prompt.forceReply, true);
+  assert.match(prompt.text, /^Create a schedule in this topic\./);
+  return prompt.messageId;
+}
+
+test("draft and edit replies are capped at 12000 characters", async () => {
+  const f = await fixture();
+  try {
+    // Draft: one character over is refused with the draft's own message.
+    const head = "Título\n0 9 * * *\nUTC\n";
+    const draftId = await openDraft(f);
+    await f.send(head + "x".repeat(12001 - head.length), draftId);
+    // Queued messages end with the delivery chunker's blank line.
+    assert.equal(
+      f.views.at(-1)!.text.trimEnd(),
+      "Provide a title, schedule, timezone, and instruction (up to 12000 characters). Use /crons to start over.",
+    );
+    assert.equal(
+      f.views.some((view) => /^Confirm this schedule/.test(view.text)),
+      false,
+    );
+    // Exactly 12000 is accepted on the same prompt.
+    await f.send(head + "x".repeat(12000 - head.length), draftId);
+    assert.ok(f.views.some((view) => /^Confirm this schedule/.test(view.text)));
+
+    // Edit: one character over is refused and nothing is staged.
+    await f.send("/crons");
+    await f.click(f.token(/Relatório/));
+    await f.click(f.token(/Edit/));
+    await f.click(f.token(/Instruction/));
+    const editId = f.views.at(-1)!.messageId;
+    await f.send("y".repeat(12001), editId);
+    // The edit path answers with the generic stale-menu text, not a length message.
+    assert.equal(
+      f.views.at(-1)!.text.trimEnd(),
+      "Menu expired, out of date, or authorization changed. Use /crons again.",
+    );
+    assert.doesNotMatch(
+      JSON.stringify(f.app.store.all("SELECT * FROM meta")),
+      /y{12001}/,
+    );
+    // Exactly 12000 is accepted on the same prompt and saved on confirmation.
+    await f.send("y".repeat(12000), editId);
+    await f.click(f.token(/Confirm change/));
+    assert.equal(f.app.tasks.get(f.task.id)!.prompt, "y".repeat(12000));
+    assert.equal(f.app.store.all("SELECT * FROM task_runs").length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("close ends the menu with its closing text and refuses its old buttons", async () => {
+  const f = await fixture();
+  try {
+    await f.send("/crons");
+    const detail = f.token(/Relatório/);
+    const menuId = f.views.at(-1)!.messageId;
+    await f.click(f.token(/^Close$/));
+    const closed = f.views.at(-1)!;
+    assert.equal(closed.text, "Menu closed. Use /crons to open it again.");
+    assert.equal(closed.messageId, menuId, "the menu message is edited");
+    assert.deepEqual(closed.markup, { inline_keyboard: [] });
+    const count = f.views.length;
+    await f.click(detail);
+    assert.equal(f.views.length, count);
+    assert.match(f.answers.at(-1)!, /expired|out of date/);
+    assert.equal(f.app.store.all("SELECT * FROM task_runs").length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a failing runNow on the run action shows its reason above the detail and starts nothing", async () => {
+  const f = await fixture();
+  try {
+    await f.send("/crons");
+    await f.click(f.token(/Relatório/));
+    const tasks = f.app.tasks;
+    const runNow = tasks.runNow;
+    tasks.runNow = async () => {
+      throw new Error("Provider unavailable");
+    };
+    try {
+      await f.click(f.token(/Run now/));
+      const shown = f.views.at(-1)!.text;
+      assert.match(
+        shown,
+        /^Provider unavailable\n\nRelatório no outro tópico\n/,
+      );
+      assert.doesNotMatch(shown, /Manual run/);
+      // A thrown non-Error gets the generic reason.
+      tasks.runNow = () => Promise.reject("not an Error");
+      await f.click(f.token(/Run now/));
+      assert.match(
+        f.views.at(-1)!.text,
+        /^Could not start the run\.\n\nRelatório no outro tópico\n/,
+      );
+    } finally {
+      tasks.runNow = runNow;
+    }
+    assert.equal(f.app.tasks.runs(f.task.id).length, 0);
+    // The re-rendered detail is current: its buttons still work.
+    await f.click(f.token(/Resume/));
+    assert.equal(f.app.tasks.get(f.task.id)!.enabled, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("without editMessage, or when it fails, the view is sent as a new message", async () => {
+  for (const mode of ["missing", "failing"] as const) {
+    const f = await fixture();
+    try {
+      await f.send("/crons");
+      if (mode === "missing") f.dropEdits();
+      else f.failEdits();
+      const clicked = f.views.at(-1)!.messageId;
+      const count = f.views.length;
+      await f.click(f.token(/Relatório/));
+      assert.equal(f.views.length, count + 1, mode);
+      const view = f.views.at(-1)!;
+      assert.notEqual(view.messageId, clicked, `${mode}: a new message`);
+      assert.match(view.text, /^Relatório no outro tópico\n/, mode);
+      assert.doesNotMatch(view.text, /Edit unavailable|Edit failed/, mode);
+      // The fallback message carries working buttons.
+      await f.click(f.token(/Resume/));
+      assert.equal(f.app.tasks.get(f.task.id)!.enabled, true, mode);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test("an empty list says there is no authorized Telegram schedule", async () => {
+  const f = await fixture();
+  try {
+    f.app.tasks.remove(f.task.id);
+    await f.send("/crons");
+    const view = f.views.at(-1)!;
+    assert.equal(
+      view.text.trimEnd(),
+      "Telegram schedules · 1/1\nDestinations stay in their original topics. The menu does not start a run.\nNo authorized Telegram schedule.",
+    );
+    assert.deepEqual(
+      view.markup!.inline_keyboard.map((row) => row.map((b) => b.text)),
+      [["Create schedule"], ["Close"]],
+    );
+    assert.doesNotMatch(view.text, /Web private/);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a draft reply with CRLF line endings is read line by line and saved without carriage returns", async () => {
+  const f = await fixture();
+  try {
+    const draftId = await openDraft(f);
+    await f.send(
+      "Título CRLF\r\n0 8 * * *\r\nUTC\r\nLinha 1\r\nLinha 2\r\n",
+      draftId,
+    );
+    const preview = f.views.at(-1)!;
+    assert.equal(
+      preview.text.trimEnd(),
+      "Confirm this schedule in this topic?\nTitle: Título CRLF\nSchedule: 0 8 * * *\nTimezone: UTC\n\nLinha 1\nLinha 2\n\nThe original destination will be kept.",
+    );
+    await f.click(f.token(/Confirm create/));
+    assert.match(f.views.at(-1)!.text, /^Schedule saved: Título CRLF\./);
+    const saved = f.app.tasks.list().find((t) => t.title === "Título CRLF");
+    assert.ok(saved);
+    assert.equal(saved.schedule, "0 8 * * *");
+    assert.equal(saved.timezone, "UTC");
+    assert.equal(saved.kind, "cron");
+    assert.equal(saved.prompt, "Linha 1\nLinha 2");
+    assert.equal(saved.conversationId, f.first);
+    assert.equal(f.app.store.all("SELECT * FROM task_runs").length, 0);
   } finally {
     await f.close();
   }

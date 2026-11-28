@@ -402,12 +402,10 @@ test("boot sends one durable-task notice to each affected topic and skips delete
     });
     const queued = app.durableTasks.create(topic, "Queued goal");
     const running = app.durableTasks.create(topic, "Running goal");
-    app.store.run(
-      "UPDATE durable_tasks SET state='running' WHERE id=?",
-      running.id,
-    );
     const otherTask = app.durableTasks.create(other, "Another topic's goal");
     const archived = app.durableTasks.create(deleted, "Archived goal");
+    // Running when the process stops: a queued task would survive the restart.
+    app.store.run("UPDATE durable_tasks SET state='running'");
     await app.deleteConversation(deleted);
 
     await app.close();

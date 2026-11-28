@@ -5,8 +5,7 @@ import {
   ConversationBusyError,
   isRetryableError,
 } from "./runtime.js";
-import { writeFileSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { healthWriter } from "./health-file.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Runtime } from "./runtime.js";
 import {
@@ -104,6 +103,8 @@ export class TelegramPolling {
   private flushWork?: Promise<void>;
   private lastPoll = 0;
   private failed = false;
+  /** health.json, rewritten only when its content changes or every 30 s. */
+  private writeHealth: ReturnType<typeof healthWriter>;
   private lanes = new Map<string, Promise<void>>();
   private inFlightUpdates = new Set<number>();
   private completedUpdates = new Set<number>();
@@ -122,6 +123,7 @@ export class TelegramPolling {
     private bot: { id: number; username?: string },
     reactionDelayMs?: number,
   ) {
+    this.writeHealth = healthWriter(app.options.dir);
     const signal = this.controller.signal;
     this.engine = new Telegram(
       app,
@@ -238,18 +240,9 @@ export class TelegramPolling {
             !this.failed &&
             Date.now() - this.lastPoll < 90_000
           ) {
-            const path = join(this.app.options.dir, "health.json");
-            writeFileSync(
-              `${path}.tmp`,
-              JSON.stringify({
-                at: Date.now(),
-                jobs_poller: this.app.pendingJobs.health(),
-              }),
-              {
-                mode: 0o600,
-              },
-            );
-            renameSync(`${path}.tmp`, path);
+            this.writeHealth({
+              jobs_poller: this.app.pendingJobs.health(),
+            });
           }
         })
         .catch(() => {

@@ -113,6 +113,7 @@ See [job manifests and sandbox setup](docs/jobs.md).
 
 Ask in chat to create a durable task with a goal, or to steer a running task by ID.
 Review the Markdown artifact and accept its current version, or reject it with a reason to request another attempt.
+An interrupted task can be rejected the same way to run it again.
 Code jobs dispatched from a task report back to its original chat. See [durable task workflows](docs/durable-tasks.md).
 
 ## Security
