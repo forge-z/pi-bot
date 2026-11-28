@@ -20,6 +20,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
   fauxProvider,
+  fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { Registry, ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -333,6 +334,79 @@ function assertNoArtifact(task: DurableTask) {
   assert.equal(task.artifactSha256, null);
   assert.equal(task.artifactBytes, null);
   assert.equal(task.artifactVersion, 0);
+}
+
+/** Body line of a failed run whose entries were read and held no assistant text. */
+const NO_RUN_TEXT = "[A execução não produziu texto.]";
+/** Body line where the run's entries are not reachable, as in the restart scan. */
+const RUN_TEXT_UNAVAILABLE = "[O texto da execução não está disponível.]";
+
+type FailureArtifact = {
+  reason: string;
+  elapsed?: string;
+  state?: DurableTask["state"];
+  attempt: number;
+  recorded: number;
+  body: string;
+};
+
+/** Exact content of a failed run's artifact. */
+function failureArtifactText(
+  task: Pick<DurableTask, "id" | "goal">,
+  artifact: FailureArtifact,
+) {
+  return [
+    "A execução não terminou.",
+    `Motivo: ${artifact.reason}`,
+    ...(artifact.elapsed ? [`Tempo decorrido: ${artifact.elapsed}`] : []),
+    `Task: ${task.id}`,
+    `State: ${artifact.state ?? "interrupted"}`,
+    `Attempt: ${artifact.attempt}`,
+    `Recorded: ${new Date(artifact.recorded).toISOString()}`,
+    `Goal: ${task.goal}`,
+    "",
+    "---",
+    "",
+    artifact.body,
+    "",
+  ].join("\n");
+}
+
+/**
+ * The row names `<attempt>.md` as artifact `version`, its hash and size match
+ * the file, the file holds exactly the failure artifact, and the permissions
+ * are the success writer's.
+ */
+async function assertFailureArtifact(
+  row: DurableTask,
+  dir: string,
+  version: number,
+  artifact: FailureArtifact,
+) {
+  const path = join(artifactDir(dir, row.id), `${artifact.attempt}.md`);
+  assert.equal(row.artifactPath, path);
+  assert.equal(row.artifactVersion, version);
+  const data = await readFile(path);
+  assert.equal(data.toString("utf8"), failureArtifactText(row, artifact));
+  assert.equal(
+    row.artifactSha256,
+    createHash("sha256").update(data).digest("hex"),
+  );
+  assert.equal(row.artifactBytes, data.byteLength);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal((await stat(artifactDir(dir, row.id))).mode & 0o777, 0o700);
+  return data;
+}
+
+/** One tool round: optional assistant text, then a harmless durable_task list call. */
+function toolTurn(id: string, text?: string) {
+  return fauxAssistantMessage(
+    [
+      ...(text === undefined ? [] : [fauxText(text)]),
+      fauxToolCall("durable_task", { action: "list" }, { id }),
+    ],
+    { stopReason: "toolUse" },
+  );
 }
 
 function bindOrigin(app: Runtime, origin: string) {
@@ -728,10 +802,30 @@ test("retry waits for nextRun, reuses its execution conversation, and stops at m
     assert.equal(get().nextRun, null);
     assert.match(get().lastError ?? "", /Invalid request second line/);
     assert.equal(get().runConversationId, run);
-    assertNoArtifact(get());
-    await assert.rejects(readdir(artifactDir(options.dir, task.id)), {
-      code: "ENOENT",
+    // Each failed attempt leaves its own evidence; the final one is current.
+    const reason = get().lastError!;
+    assert.equal(
+      await readFile(join(artifactDir(options.dir, task.id), "1.md"), "utf8"),
+      failureArtifactText(task, {
+        reason,
+        elapsed: "0s",
+        state: "queued",
+        attempt: 1,
+        recorded: epoch,
+        body: NO_RUN_TEXT,
+      }),
+    );
+    await assertFailureArtifact(get(), options.dir, 2, {
+      reason,
+      elapsed: "0s",
+      attempt: 2,
+      recorded: epoch + 60_000,
+      body: NO_RUN_TEXT,
     });
+    assert.deepEqual(
+      (await readdir(artifactDir(options.dir, task.id))).sort(),
+      ["1.md", "2.md"],
+    );
     assert.deepEqual(
       app.store
         .all<RequestRow>(
@@ -770,9 +864,12 @@ test("wall clock expiry interrupts a live attempt and does not retry it", async 
     assert.equal(get().nextRun, null);
     await app.tasks.tick();
     assert.equal(get().attempts, 1);
-    assertNoArtifact(get());
-    await assert.rejects(readdir(artifactDir(options.dir, task.id)), {
-      code: "ENOENT",
+    await assertFailureArtifact(get(), options.dir, 1, {
+      reason: "tempo limite esgotado",
+      elapsed: "0s",
+      attempt: 1,
+      recorded: epoch,
+      body: NO_RUN_TEXT,
     });
     assertTerminalNotice(app, get(), "42");
   } finally {
@@ -820,9 +917,12 @@ test("per-task turn budget overrides the startup default and stops further model
     assert.equal(get().nextRun, null);
     assert.equal(get().attempts, 1);
     assert.equal(faux.state.callCount, 3);
-    assertNoArtifact(get());
-    await assert.rejects(readdir(artifactDir(options.dir, limited.id)), {
-      code: "ENOENT",
+    await assertFailureArtifact(get(), options.dir, 1, {
+      reason: "limite de turnos esgotado",
+      elapsed: "0s",
+      attempt: 1,
+      recorded: epoch,
+      body: NO_RUN_TEXT,
     });
   } finally {
     await app.close();
@@ -2789,4 +2889,438 @@ test("X8: pruning does not disturb scheduling, and a failing prune leaves the ti
   } finally {
     await app.close();
   }
+});
+
+test("W1: a run that fails on the turn budget writes the next artifact version with the failure header and stays interrupted", async (t) => {
+  const partial = "Located the parser in src/parser.ts.";
+  const { app, faux, options, setTime } = await executionFixture(
+    t,
+    [fauxAssistantMessage("First result")],
+    "durable_tasks: { max_turns: 1 }",
+  );
+  faux.appendResponses([
+    () => {
+      // The second attempt was claimed at epoch + 60s; it dies 42s later.
+      setTime(epoch + 102_000);
+      return toolTurn("budget", partial);
+    },
+  ]);
+  t.after(() => app.close());
+  const origin = await app.create();
+  bindOrigin(app, origin);
+  const task = app.durableTasks.create(origin, "Analyse the parser");
+  const get = () => app.durableTasks.get(origin, task.id)!;
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().state, "ready_for_review"));
+  const firstPath = join(artifactDir(options.dir, task.id), "1.md");
+  const firstContent = await readFile(firstPath, "utf8");
+  assert.equal(get().artifactVersion, 1);
+  const rejected = await callDurableTask(app, origin, 1, {
+    action: "reject",
+    id: task.id,
+    reason: "Cite the tests",
+  });
+  assert.equal(rejected.isError, false, rejected.text);
+
+  setTime(epoch + 60_000);
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().lastError, "budget_turns"));
+  const row = get();
+  assert.equal(row.state, "interrupted");
+  assert.equal(row.attempts, 2);
+  assert.equal(row.nextRun, null);
+  await assertFailureArtifact(row, options.dir, 2, {
+    reason: "limite de turnos esgotado",
+    elapsed: "42s",
+    attempt: 2,
+    recorded: epoch + 102_000,
+    body: partial,
+  });
+  assert.equal(await readFile(firstPath, "utf8"), firstContent);
+  assert.deepEqual((await readdir(artifactDir(options.dir, task.id))).sort(), [
+    "1.md",
+    "2.md",
+  ]);
+  // The interrupted notice is unchanged: heading and reason only.
+  assertTerminalNotice(app, row, "42");
+  // show is no longer a black box: it names the artifact and prints the header.
+  const shown = await callDurableTask(app, origin, 2, {
+    action: "show",
+    id: task.id,
+  });
+  assert.equal(shown.isError, false, shown.text);
+  assert.match(
+    shown.text,
+    new RegExp(
+      `^Artefato versão 2, \\d+,\\d KB, artifacts/durable/${task.id}/2\\.md$`,
+      "m",
+    ),
+  );
+  assert.ok(
+    shown.text.includes(
+      "\n\nA execução não terminou.\nMotivo: limite de turnos esgotado\nTempo decorrido: 42s\n",
+    ),
+    shown.text,
+  );
+  assert.ok(shown.text.includes(partial), shown.text);
+});
+
+test("W2: a run that fails on wall clock writes the failure artifact with the text produced before the deadline", async (t) => {
+  const partial = "Reading the parser tests.";
+  const held = heldResponse();
+  const { app, faux, options, setTime } = await executionFixture(
+    t,
+    [],
+    "durable_tasks: { wall_clock_ms: 200 }",
+  );
+  faux.appendResponses([
+    () => {
+      // The attempt was claimed at epoch; its first round ends 75s later.
+      setTime(epoch + 75_000);
+      return toolTurn("read", partial);
+    },
+    held.response,
+  ]);
+  t.after(async () => {
+    held.release();
+    await app.close();
+  });
+  const origin = await app.create();
+  bindOrigin(app, origin);
+  const task = app.durableTasks.create(origin, "Compare the branches");
+  const get = () => app.durableTasks.get(origin, task.id)!;
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().lastError, "budget_timeout"));
+  const row = get();
+  assert.equal(row.state, "interrupted");
+  assert.equal(row.attempts, 1);
+  await assertFailureArtifact(row, options.dir, 1, {
+    reason: "tempo limite esgotado",
+    elapsed: "1m",
+    attempt: 1,
+    recorded: epoch + 75_000,
+    body: partial,
+  });
+  assertTerminalNotice(app, row, "42");
+  await app.tasks.tick();
+  assert.deepEqual(get(), row);
+});
+
+test("W3: the restart scan leaves a failure artifact on each task it interrupts and never replaces an attempt's file", async (t) => {
+  const held = heldResponse();
+  const run = await executionFixture(t, [
+    fauxAssistantMessage("Reviewed result"),
+    held.response,
+  ]);
+  let app = run.app;
+  try {
+    const origin = await app.create();
+    bindOrigin(app, origin);
+    // Rejected: queued again, its attempt 1 file is the reviewed result.
+    const rejected = app.durableTasks.create(origin, "Rejected goal");
+    await app.tasks.tick();
+    await waitFor(() =>
+      assert.equal(
+        app.durableTasks.get(origin, rejected.id)?.state,
+        "ready_for_review",
+      ),
+    );
+    app.durableTasks.reject(origin, rejected.id, "Again");
+    const rejectedRow = app.durableTasks.get(origin, rejected.id)!;
+    const rejectedFile = await readFile(rejectedRow.artifactPath!, "utf8");
+    // Running when the process stops.
+    const running = app.durableTasks.create(origin, "Running goal");
+    await app.tasks.tick();
+    await waitFor(() => assert.equal(run.faux.state.callCount, 2));
+    assert.equal(app.durableTasks.get(origin, running.id)?.state, "running");
+    // Queued and never claimed.
+    const queued = app.durableTasks.create(origin, "Queued goal");
+    await app.close();
+
+    run.setTime(epoch + 5_000);
+    app = await Runtime.open(run.options);
+    const get = (id: string) => app.durableTasks.get(origin, id)!;
+    for (const id of [rejected.id, running.id, queued.id]) {
+      assert.equal(get(id).state, "interrupted");
+      assert.equal(get(id).lastError, "restart");
+    }
+    await assertFailureArtifact(get(running.id), run.options.dir, 1, {
+      reason: "reinício do serviço",
+      attempt: 1,
+      recorded: epoch + 5_000,
+      body: RUN_TEXT_UNAVAILABLE,
+    });
+    await assertFailureArtifact(get(queued.id), run.options.dir, 1, {
+      reason: "reinício do serviço",
+      attempt: 0,
+      recorded: epoch + 5_000,
+      body: RUN_TEXT_UNAVAILABLE,
+    });
+    // The rejected task keeps its reviewed file as its evidence.
+    assert.deepEqual(
+      { ...get(rejected.id) },
+      {
+        ...rejectedRow,
+        state: "interrupted",
+        lastError: "restart",
+        updatedAt: epoch + 5_000,
+      },
+    );
+    assert.equal(
+      await readFile(rejectedRow.artifactPath!, "utf8"),
+      rejectedFile,
+    );
+    const shown = await callDurableTask(app, origin, 1, {
+      action: "show",
+      id: running.id,
+    });
+    assert.match(shown.text, /^Artefato versão 1, /m);
+    assert.ok(
+      shown.text.includes(
+        "\n\nA execução não terminou.\nMotivo: reinício do serviço\nTask: ",
+      ),
+      shown.text,
+    );
+
+    // A second boot finds nothing to interrupt and writes nothing.
+    const rows = [rejected.id, running.id, queued.id].map(get);
+    await app.close();
+    run.setTime(epoch + 9_000);
+    app = await Runtime.open(run.options);
+    assert.deepEqual([rejected.id, running.id, queued.id].map(get), rows);
+    assert.equal(run.faux.state.callCount, 2);
+  } finally {
+    held.release();
+    await app.close();
+  }
+});
+
+test("W4: partial text from every tool round follows the header without tool calls or results", async (t) => {
+  const { app, options } = await executionFixture(
+    t,
+    [
+      toolTurn("first", "Step one: found src/parser.ts."),
+      toolTurn("second", "Step two: read test/parser.test.ts."),
+    ],
+    "durable_tasks: { max_turns: 2 }",
+  );
+  t.after(() => app.close());
+  const origin = await app.create();
+  const task = app.durableTasks.create(origin, "Locate the parser");
+  const get = () => app.durableTasks.get(origin, task.id)!;
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().lastError, "budget_turns"));
+  const data = await assertFailureArtifact(get(), options.dir, 1, {
+    reason: "limite de turnos esgotado",
+    elapsed: "0s",
+    attempt: 1,
+    recorded: epoch,
+    body: "Step one: found src/parser.ts.\n\nStep two: read test/parser.test.ts.",
+  });
+  const text = data.toString("utf8");
+  for (const leaked of ["durable_task", '"action"', "Nenhuma tarefa", "{"])
+    assert.ok(!text.includes(leaked), leaked);
+});
+
+test("W4: a failed run with no text says so in one line and stays small", async (t) => {
+  const { app, options } = await executionFixture(
+    t,
+    [toolTurn("silent")],
+    "durable_tasks: { max_turns: 1 }",
+  );
+  t.after(() => app.close());
+  const origin = await app.create();
+  const task = app.durableTasks.create(origin, "Say nothing");
+  const get = () => app.durableTasks.get(origin, task.id)!;
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().lastError, "budget_turns"));
+  const data = await assertFailureArtifact(get(), options.dir, 1, {
+    reason: "limite de turnos esgotado",
+    elapsed: "0s",
+    attempt: 1,
+    recorded: epoch,
+    body: NO_RUN_TEXT,
+  });
+  assert.ok(data.byteLength < 1024, String(data.byteLength));
+  assert.ok(data.toString("utf8").endsWith(`\n---\n\n${NO_RUN_TEXT}\n`));
+});
+
+test("W5: a huge partial text is truncated at the artifact cap with the existing marker", async (t) => {
+  const partial = "🌱".repeat(140_000);
+  const { app, options } = await executionFixture(
+    t,
+    [toolTurn("huge", partial)],
+    "durable_tasks: { max_turns: 1 }",
+  );
+  t.after(() => app.close());
+  const origin = await app.create();
+  const task = app.durableTasks.create(origin, "Write a long partial");
+  const get = () => app.durableTasks.get(origin, task.id)!;
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().lastError, "budget_turns"));
+  const row = get();
+  assert.equal(row.state, "interrupted");
+  assert.equal(
+    row.artifactPath,
+    join(artifactDir(options.dir, task.id), "1.md"),
+  );
+  assert.equal(row.artifactVersion, 1);
+  const data = await readFile(row.artifactPath!);
+  assert.equal(row.artifactBytes, data.byteLength);
+  assert.equal(
+    row.artifactSha256,
+    createHash("sha256").update(data).digest("hex"),
+  );
+  const [header, body] = data.toString("utf8").split("\n\n---\n\n");
+  assert.ok(
+    header!.startsWith(
+      "A execução não terminou.\nMotivo: limite de turnos esgotado\n",
+    ),
+  );
+  assert.ok(Buffer.byteLength(body!) <= 512 * 1024);
+  assert.ok(body!.length > 250_000);
+  assert.doesNotMatch(body!, /�/);
+  assert.match(
+    body!,
+    /\n\[Output truncated\. Original length: 560000 bytes\.\]\n$/,
+  );
+});
+
+test("W6: create stores an optional maxTurns, the claim uses it, and out of range values are refused naming the ceiling", async (t) => {
+  const { app, faux } = await executionFixture(
+    t,
+    [
+      toolTurn("own-1"),
+      toolTurn("default-1"),
+      toolTurn("default-2"),
+      toolTurn("default-3"),
+    ],
+    "durable_tasks: { max_turns: 3 }",
+  );
+  t.after(() => app.close());
+  const origin = await app.create();
+  const count = () =>
+    app.store.all("SELECT id FROM durable_tasks WHERE conversationId=?", origin)
+      .length;
+  for (const [index, maxTurns] of [0, -1, 4, 2.5].entries()) {
+    const refused = await callDurableTask(app, origin, 10 + index, {
+      action: "create",
+      goal: `Refused ${index}`,
+      maxTurns,
+    });
+    assert.equal(refused.isError, true, refused.text);
+    assert.match(refused.text, /maxTurns/);
+    assert.match(refused.text, /durable_tasks\.max_turns/);
+    assert.match(refused.text, /\b3\b/);
+  }
+  assert.throws(() => app.durableTasks.create(origin, "Direct", undefined, 4), {
+    name: DurableTaskError.name,
+    message: /\b3\b.*durable_tasks\.max_turns/,
+  });
+  assert.equal(count(), 0);
+
+  const own = createdId(
+    app,
+    origin,
+    (
+      await callDurableTask(app, origin, 1, {
+        action: "create",
+        goal: "Use one turn",
+        maxTurns: 1,
+      })
+    ).text,
+  );
+  const absent = createdId(
+    app,
+    origin,
+    (
+      await callDurableTask(app, origin, 2, {
+        action: "create",
+        goal: "Use the configured turns",
+      })
+    ).text,
+  );
+  const ceiling = app.durableTasks.create(origin, "At the ceiling", "k", 3);
+  assert.equal(app.durableTasks.get(origin, own)?.budgetTurns, 1);
+  assert.equal(app.durableTasks.get(origin, absent)?.budgetTurns, 0);
+  assert.equal(ceiling.budgetTurns, 3);
+  // A replay with the same content returns the row; other content is refused.
+  assert.deepEqual(
+    app.durableTasks.create(origin, "At the ceiling", "k", 3),
+    ceiling,
+  );
+  assert.throws(
+    () => app.durableTasks.create(origin, "At the ceiling", "k", 2),
+    DurableTaskError,
+  );
+  app.store.run(
+    "UPDATE durable_tasks SET nextRun=? WHERE id=?",
+    epoch + 1,
+    ceiling.id,
+  );
+
+  await app.tasks.tick();
+  await waitFor(() =>
+    assert.equal(app.durableTasks.get(origin, own)?.lastError, "budget_turns"),
+  );
+  assert.equal(faux.state.callCount, 1);
+  await settlementAccess(app.durableTasks).settlement;
+  await app.tasks.tick();
+  await waitFor(() =>
+    assert.equal(
+      app.durableTasks.get(origin, absent)?.lastError,
+      "budget_turns",
+    ),
+  );
+  assert.equal(faux.state.callCount, 4);
+});
+
+test("W7: a rejected task keeps its maxTurns on the requeue and the rerun is bounded by it", async (t) => {
+  const { app, faux, options, setTime } = await executionFixture(
+    t,
+    [
+      fauxAssistantMessage("First result"),
+      toolTurn("rerun"),
+      toolTurn("extra"),
+    ],
+    "durable_tasks: { max_turns: 3 }",
+  );
+  t.after(() => app.close());
+  const origin = await app.create();
+  const id = createdId(
+    app,
+    origin,
+    (
+      await callDurableTask(app, origin, 1, {
+        action: "create",
+        goal: "Bounded review",
+        maxTurns: 1,
+      })
+    ).text,
+  );
+  const get = () => app.durableTasks.get(origin, id)!;
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().state, "ready_for_review"));
+  const rejected = await callDurableTask(app, origin, 2, {
+    action: "reject",
+    id,
+    reason: "Try again",
+  });
+  assert.equal(rejected.isError, false, rejected.text);
+  assert.equal(get().state, "queued");
+  assert.equal(get().budgetTurns, 1);
+
+  setTime(epoch + 60_000);
+  await app.tasks.tick();
+  await waitFor(() => assert.equal(get().lastError, "budget_turns"));
+  assert.equal(faux.state.callCount, 2);
+  assert.equal(get().budgetTurns, 1);
+  assert.equal(get().state, "interrupted");
+  await assertFailureArtifact(get(), options.dir, 2, {
+    reason: "limite de turnos esgotado",
+    elapsed: "0s",
+    attempt: 2,
+    recorded: epoch + 60_000,
+    body: NO_RUN_TEXT,
+  });
 });

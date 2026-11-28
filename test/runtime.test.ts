@@ -209,6 +209,7 @@ test("the assistant policy tells the model to drive durable tasks from ordinary 
         "A durable task may dispatch a code job with writes=true.",
         "The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.",
         "Never ask the user to type tool syntax or an argument name, and never tell the user a `durable_task action=...` command to paste.",
+        "When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create, never above the configured ceiling.",
       ])
         assert.ok(text.includes(sentence), `${phoneGateway}: ${text}`);
     } finally {

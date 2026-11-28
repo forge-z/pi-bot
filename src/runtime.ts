@@ -67,6 +67,7 @@ import {
   UsageDoc,
   type CompactionResult,
   type ConversationId,
+  type Cursor,
   type ToolExecutionApi,
   type Registry,
   type Submission,
@@ -224,7 +225,7 @@ const ASK_USER_POLICY =
   "When a real decision is needed (choose A or B, or approve a draft), call ask_user with the question and at most six short choices, then stop. Do not call it for an ordinary reply. It is not an MCP approval card.";
 /** durable_task is registered on every gateway, so both policy bodies carry this. */
 const DURABLE_TASK_POLICY =
-  "Drive durable tasks from what the user says in ordinary speech. When a request is long, or the user says it can run in the background, call durable_task create with the user's goal instead of doing the work in this turn. When the user asks how a task is going, call durable_task list or show. durable_task show returns the artifact text, so when the user asks for the result, call show and repeat the content in your reply instead of describing the file. When the user says something addressed to a task that is already running, call durable_task steer with their words. When the user accepts a task under review, call durable_task accept with its current artifact version; when they reject it, call durable_task reject with their reason. If you do not know which task or version they mean, call list or show first. Never ask the user to type tool syntax or an argument name, and never tell the user a `durable_task action=...` command to paste. A durable task may dispatch a code job with writes=true. The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.";
+  "Drive durable tasks from what the user says in ordinary speech. When a request is long, or the user says it can run in the background, call durable_task create with the user's goal instead of doing the work in this turn. When the user asks how a task is going, call durable_task list or show. durable_task show returns the artifact text, so when the user asks for the result, call show and repeat the content in your reply instead of describing the file. When the user says something addressed to a task that is already running, call durable_task steer with their words. When the user accepts a task under review, call durable_task accept with its current artifact version; when they reject it, call durable_task reject with their reason. If you do not know which task or version they mean, call list or show first. Never ask the user to type tool syntax or an argument name, and never tell the user a `durable_task action=...` command to paste. When the request needs many tool turns (analysing a repository, comparing tests, reading many files), pass a larger maxTurns to durable_task create, never above the configured ceiling. A durable task may dispatch a code job with writes=true. The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.";
 const POLICY_BODY = `${ASSISTANT_POLICY_BASE} ${DURABLE_TASK_POLICY}`;
 /** Same paragraph the policy section has always used when every MCP tool is direct. */
 export const ASSISTANT_POLICY = `${POLICY_BODY} ${ASK_USER_POLICY}`;
@@ -1000,6 +1001,11 @@ export class Runtime {
                     maxLength: DURABLE_TASK_GOAL_MAX,
                   }),
                 ),
+                maxTurns: Type.Optional(
+                  Type.Integer({
+                    description: `Optional for create: model tool turns each attempt of this task may use, from 1 to ${harnessConfig.durableTasks.maxTurns}, the configured ceiling. Omitted, each attempt uses ${harnessConfig.durableTasks.maxTurns}.`,
+                  }),
+                ),
                 id: Type.Optional(
                   Type.String({
                     description:
@@ -1041,6 +1047,7 @@ export class Runtime {
                           conversationId,
                           goal,
                           `chat:${conversationId}:${api.taskId}:${hash(goal)}`,
+                          args.maxTurns,
                         ),
                       );
                       break;
@@ -3406,6 +3413,32 @@ export class Runtime {
     return this.assistantTextFromEntry(
       entries.items.find((entry) => entry.id === answer),
     );
+  }
+  /**
+   * Assistant text of the entries from `from` on, oldest first, one paragraph
+   * per entry. Tool calls, tool results and inputs are left out.
+   */
+  async readRunText(
+    conversation: Awaited<ReturnType<Runtime["conversation"]>>,
+    from: EntryId,
+    callContext: Context = context,
+  ) {
+    const texts: string[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries(
+        { minEntryId: from, order: "ascending" },
+        50,
+        cursor,
+        callContext,
+      );
+      for (const entry of page.items) {
+        const text = this.assistantTextFromEntry(entry);
+        if (text) texts.push(text);
+      }
+      cursor = page.next;
+    } while (cursor);
+    return texts.join("\n\n");
   }
   /** Read only the assistant entry associated with this request in a shared conversation. */
   private async taskTurnAnswer(
