@@ -26,7 +26,12 @@ test("a queued durable-task restart notice does not block conversation purge", a
       user: "42",
       messageThreadId: 11,
     });
-    app.durableTasks.create(id, "Queued goal");
+    const task = app.durableTasks.create(id, "Running goal");
+    // Running when the process stops: only a running task gets a restart notice.
+    app.store.run(
+      "UPDATE durable_tasks SET state='running' WHERE id=?",
+      task.id,
+    );
 
     await app.close();
     app = await Runtime.open(options);

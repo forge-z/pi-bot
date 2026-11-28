@@ -356,7 +356,7 @@ export function durableTaskTerminalNoticeText(task: DurableTask) {
   return heading;
 }
 
-/** Chat notice after boot interrupted the running or queued tasks of one conversation. */
+/** Chat notice after boot interrupted the running tasks of one conversation. */
 export function durableTaskRestartNoticeText(ids: string[]) {
   return [
     ids.length === 1
@@ -1302,17 +1302,26 @@ export class DurableTasks {
     await this.settlement;
   }
 
+  /**
+   * Boot sweep. A running task's attempt died with the process, so it is
+   * interrupted with lastError 'restart' and returned for the restart notice.
+   * A queued task never started an attempt, so it stays queued: a nextRun that
+   * is unset or in the future is re-armed to now, so the next tick claims it.
+   * A second sweep changes nothing.
+   */
   resumeOnBoot() {
-    const states = STATES.filter((state) =>
-      TRANSITIONS[state].includes("interrupted"),
-    );
     const now = this.clock();
+    this.store.run(
+      `UPDATE durable_tasks SET nextRun=?
+       WHERE state='queued' AND (nextRun IS NULL OR nextRun>?)`,
+      now,
+      now,
+    );
     return this.store
       .all<DurableTask>(
         `UPDATE durable_tasks SET state='interrupted',updatedAt=?,lastError='restart'
-         WHERE state IN (${states.map(() => "?").join(",")}) RETURNING *`,
+         WHERE state='running' RETURNING *`,
         now,
-        ...states,
       )
       .map((task) => this.recordRestart(task, now));
   }
@@ -1321,8 +1330,8 @@ export class DurableTasks {
    * The restart scan's evidence for a task it interrupted: the failure artifact
    * of its current attempt, versioned like a settled one. The run's entries are
    * not read at boot, so the body says its text is not available. A file
-   * already at that path is never replaced, so a queued task keeps the artifact
-   * its last attempt left. Best effort: the task stays interrupted either way.
+   * already at that path is never replaced. Best effort: the task stays
+   * interrupted either way.
    */
   private recordRestart(task: DurableTask, now: number) {
     if (!this.execution) return task;
@@ -1364,9 +1373,13 @@ export class DurableTasks {
       runConversationId: string;
     }>(
       `SELECT id, attempts, runConversationId FROM durable_tasks
-       WHERE state='interrupted' AND lastError IN ('restart', 'budget_timeout')
+       WHERE (state='queued'
+              OR (state='interrupted' AND lastError IN ('restart', 'budget_timeout')))
          AND runConversationId<>conversationId`,
     );
+    // A queued task keeps its row across the restart, but its last attempt does
+    // not: a job result can requeue a task while that attempt is still live, so
+    // withdraw it here and let the next claim start a fresh one.
     // A steer only joins the run it was sent to, and no run survives a restart:
     // the boot scan has interrupted every running task. Withdraw each pending
     // steer here, so the boot loop over pending requests never places it.

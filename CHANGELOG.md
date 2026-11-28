@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A queued durable task survives a restart. Startup interrupts only running tasks; a queued task stays queued, is due again at startup, and the next scheduler tick runs it. Before, every restart moved queued tasks to `interrupted`, so a task created before a deploy never ran.
 - A durable task attempt that ends without an answer (turn or wall-clock budget, any other failure, or the startup scan) now writes an artifact: a header saying the run did not finish, the reason and the elapsed time, then the text the run wrote. `show` no longer prints only the metadata of a failed task.
 - A natural-language `/goal` check cap written with an accent (`até 10 verificações`) is now read instead of silently falling back to 200, and an out-of-range cap (`no máximo 1000`, `max 2000`) is refused instead of being cut to its first digits or ignored. A cap written as `10x` or `10 vezes`, or with a thousands separator (`1.000`), keeps its meaning instead of silently falling back to 200 or being read as 1.
 
