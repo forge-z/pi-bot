@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { readMcpConfig } from "../src/config.js";
 import { McpGateway, McpNotSentError, type McpConfig } from "../src/mcp.js";
 test("real MCP SDK connects in direct mode and calls discovered tools", async () => {
   const mcp = new McpServer({ name: "mock", version: "1.0.0" });
@@ -155,6 +156,45 @@ test("MCP configuration rejects unknown fields and malformed entries, naming the
   );
   assert.doesNotThrow(invalid([{ ...base, token: undefined }]));
 });
+
+for (const source of ["MCP_CONFIG_FILE", "MCP_SERVERS_JSON"] as const) {
+  test(`${source} rejects unknown MCP fields and still loads valid entries`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-mcp-operator-config-"));
+    const file = join(dir, "mcp.json");
+    const base = {
+      name: "alpha",
+      url: "https://mcp.example/mcp",
+      tokenEnv: "ALPHA_TOKEN",
+      deniedTools: ["delete"],
+    };
+    const envFor = async (entry: object) => {
+      const json = JSON.stringify([entry]);
+      if (source === "MCP_CONFIG_FILE") await writeFile(file, json);
+      return {
+        [source]: source === "MCP_CONFIG_FILE" ? file : json,
+        ALPHA_TOKEN: "synthetic-token",
+      };
+    };
+    try {
+      assert.deepEqual(readMcpConfig(await envFor(base)), [
+        {
+          name: "alpha",
+          url: "https://mcp.example/mcp",
+          mode: "direct",
+          token: "synthetic-token",
+          deniedTools: ["delete"],
+        },
+      ]);
+      const { deniedTools, ...rest } = base;
+      const env = await envFor({ ...rest, denyTools: deniedTools });
+      assert.throws(() => readMcpConfig(env), {
+        message: 'MCP configuration has an unknown field: "denyTools"',
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("an unreadable or multi-line MCP token file fails before sending, without exposing its path", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-mcp-token-file-"));

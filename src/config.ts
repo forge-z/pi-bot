@@ -21,7 +21,7 @@ import type {
   ModelThinkingLevel,
   ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
-import type { McpConfig } from "./mcp.js";
+import { validateMcpConfigKeys, type McpConfig } from "./mcp.js";
 import {
   executorOauthUrl,
   UPSY_MCP_URL,
@@ -257,6 +257,7 @@ function parseMcpList(parsed: unknown, env: Env): McpConfig[] {
       throw new Error(
         "MCP: use name/url and tokenEnv or tokenFile; mode must be direct or deferred.",
       );
+    validateMcpConfigKeys(v, "operator");
     if (v.mode !== undefined && v.mode !== "direct" && v.mode !== "deferred")
       throw new Error(
         "MCP: use name/url and tokenEnv or tokenFile; mode must be direct or deferred.",

@@ -1125,12 +1125,22 @@ export class Runtime {
             defineTool({
               name: "tasks_list",
               description:
-                "List the personal assistant's persisted agenda, including task IDs, recurrence, timezone, delivery destination and next run. Independent of MCP.",
+                "List the current conversation's persisted agenda, including task IDs, recurrence, timezone, delivery destination and next run. Independent of MCP.",
               parameters: Type.Object({}),
               replay: "safe",
-              execute: async () => ({
+              execute: async (_args, api) => ({
                 output: [
-                  { type: "text", text: JSON.stringify(app!.tasks.list()) },
+                  {
+                    type: "text",
+                    text: JSON.stringify(
+                      app!.tasks
+                        .list()
+                        .filter(
+                          (task) =>
+                            task.conversationId === String(api.conversationId),
+                        ),
+                    ),
+                  },
                 ],
               }),
             }),

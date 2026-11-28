@@ -396,7 +396,7 @@ function safeError(error: unknown): McpError {
     "MCP connection or operation failed. Check the endpoint, transport, and server availability.",
   );
 }
-const configKeys = new Set([
+const sharedConfigKeys = [
   "name",
   "url",
   "mode",
@@ -404,23 +404,37 @@ const configKeys = new Set([
   "deniedTools",
   "alwaysLoad",
   "tokenFile",
-  "token",
   "tokenHeader",
   "userId",
+];
+const gatewayConfigKeys = new Set([
+  ...sharedConfigKeys,
+  "token",
   "resolveToken",
   "oauth",
   "oauthBinding",
 ]);
-function validateEntry(item: McpConfig) {
-  if (!item || typeof item !== "object" || Array.isArray(item))
-    throw new PolicyError(
-      "Invalid MCP configuration: each server must be an object",
-    );
+const operatorConfigKeys = new Set([...sharedConfigKeys, "tokenEnv"]);
+
+export function validateMcpConfigKeys(
+  item: object,
+  source: "gateway" | "operator",
+) {
+  const configKeys =
+    source === "operator" ? operatorConfigKeys : gatewayConfigKeys;
   const unknown = Object.keys(item).find((key) => !configKeys.has(key));
   if (unknown !== undefined)
     throw new PolicyError(
       `MCP configuration has an unknown field: ${JSON.stringify(unknown.slice(0, 40))}`,
     );
+}
+
+function validateEntry(item: McpConfig) {
+  if (!item || typeof item !== "object" || Array.isArray(item))
+    throw new PolicyError(
+      "Invalid MCP configuration: each server must be an object",
+    );
+  validateMcpConfigKeys(item, "gateway");
   if (typeof item.name !== "string" || typeof item.url !== "string")
     throw new PolicyError(
       "Invalid MCP configuration: name and URL are required",
