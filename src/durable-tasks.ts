@@ -111,6 +111,7 @@ type Execution = {
     | "readRunText"
     | "queueTopicNotice"
     | "flushTelegramPending"
+    | "settings"
   >;
   config: DurableTaskConfig;
   dir: string;
@@ -838,11 +839,23 @@ export class DurableTasks {
         )
           return;
         const conversation = await runtime.conversation(runId);
+        // The same fields /model and /thinking configure. Unset, the run keeps
+        // the chat default it was created with, and only maxTurns changes.
+        const model = config.model && {
+          provider:
+            (await conversation.agent(context)).model?.provider ??
+            runtime.settings.provider,
+          modelId: config.model,
+        };
         await conversation.configure(
           {
             maxTurns: task.budgetTurns
               ? Math.min(task.budgetTurns, DURABLE_TASK_MAX_TURNS)
               : config.maxTurns,
+            ...(model ? { model } : {}),
+            ...(config.effort === undefined
+              ? {}
+              : { thinkingLevel: config.effort }),
           },
           context,
         );

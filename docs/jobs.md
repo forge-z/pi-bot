@@ -119,6 +119,24 @@ an optional integer `maxTurns` from 1 to 50. The task keeps it in `budgetTurns` 
 every attempt, including after a retry or a rejection. Without it, `budgetTurns`
 is `0` and each attempt uses the configured value.
 
+Each attempt runs on the chat's default model and effort unless
+`durable_tasks` sets them:
+
+```yaml
+durable_tasks:
+  model: my-model-id # a model ID from the provider of the task's run conversation
+  effort: high # off, minimal, low, medium, high, xhigh or max
+```
+
+`model` is a model ID only. The provider stays the one the run conversation
+was created with, which is the chat default. At each attempt the bot configures
+the run conversation with the keys that are set, next to its turn budget, the
+same way `/model` and `/thinking` do. A key that is missing keeps the chat
+default. At startup, an empty `model` or an `effort` outside that list is logged
+as `Pi-Agent: durable_tasks.<field> is invalid. Using the default.`, and that key
+keeps the chat default. A model ID that is not in the provider's catalog is not
+checked at startup, so the attempt fails when it runs.
+
 When the turn or wall-clock budget runs out, the bot asks for one final summary
 in the same execution conversation with tools disabled. The summary has up to
 30 seconds, including time spent stopping a live run after wall-clock expiry.
