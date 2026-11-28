@@ -172,8 +172,6 @@ const SLACK_MS = 5 * 60 * 1000;
 const JOB_TURN_TTL_MS = 10 * 60 * 1000;
 /** Delivery attempts before a job result is given up (the crash repeats, the loop stops). */
 const MAX_ATTEMPTS = 3;
-/** How long a closed job waits for a `sent` delivery before the operator is told. */
-const DELIVERY_CHECK_MS = 10 * 60 * 1000;
 /** Finished rows older than this are deleted. Open rows stay. */
 const JOB_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** At most one prune pass per process hour. */
@@ -182,8 +180,6 @@ const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const TICK_ERROR_LOG_MS = 60 * 1000;
 /** One poll-error line keeps the reason and drops the rest. */
 const LOG_ERROR_MAX = 200;
-/** How long a dispatched result waits for its turn before the poller resends it. */
-const DISPATCH_GRACE_MS = 3 * 60 * 1000;
 /** Consecutive list failures before an integration is left alone. */
 const MAX_LIST_FAILURES = 3;
 
@@ -1052,39 +1048,6 @@ export class PendingJobs {
   }
 
   /**
-   * A dispatch that already returned the result. The row stays open: the turn can still
-   * die before delivering (the crash seen after a tool returns), and then the poller sends
-   * the stored result instead of losing it.
-   */
-  markDispatchedResult(
-    server: string,
-    tool: string,
-    conversationId: string,
-    result: string,
-  ) {
-    this.ensure();
-    const row = this.openRow(server, tool, conversationId);
-    if (!row) return;
-    this.app.store.run(
-      "UPDATE pending_jobs SET outcome='dispatch_result',result=? WHERE id=?",
-      result,
-      row.id,
-    );
-  }
-  /**
-   * The turn settled, so its reply is in the durable delivery list: the dispatched result
-   * arrived and the row closes.
-   */
-  settleTurn(conversationId: string) {
-    this.ensure();
-    this.app.store.run(
-      `UPDATE pending_jobs SET delivered_at=? WHERE conversation_id=? AND
-         outcome='dispatch_result' AND delivered_at IS NULL`,
-      Date.now(),
-      conversationId,
-    );
-  }
-  /**
    * Registers a job dispatched inside the Executor's `execute`; true if a row opened.
    * `execute` runs the integration inside Executor's sandbox, so the direct-tool hook
    * never sees the job tool; the code the model sent names it.
@@ -1635,41 +1598,6 @@ export class PendingJobs {
     this.timer = undefined;
   }
 
-  /**
-   * Settlement means the reply left the application, not that Telegram delivered it - the
-   * attachment buffer taught that. A closed job whose request has no `sent` delivery is
-   * reported to the operator, once, instead of vanishing.
-   */
-  private checkDelivered(now: number) {
-    for (const row of this.app.store.all<PendingJob>(
-      "SELECT * FROM pending_jobs WHERE outcome='dispatch_result' AND delivered_at IS NOT NULL",
-    )) {
-      if (now - (row.delivered_at ?? 0) < DELIVERY_CHECK_MS) continue;
-      const prefix = `${row.conversation_id}:job:${row.id}:${row.run_id ?? "unknown"}`;
-      const sent = this.app.store.get(
-        "SELECT 1 FROM deliveries WHERE id>=? AND id<? AND state='sent'",
-        `${prefix}:`,
-        `${prefix};`,
-      );
-      if (sent) {
-        this.app.store.run(
-          "UPDATE pending_jobs SET outcome='delivered' WHERE id=?",
-          row.id,
-        );
-        console.info(
-          `jobs_poller: terminal outcome=delivered job=${row.id} run_id=${row.run_id ?? "unknown"}`,
-        );
-        continue;
-      }
-      this.app.store.run(
-        "UPDATE pending_jobs SET outcome='delivery_unconfirmed' WHERE id=?",
-        row.id,
-      );
-      console.warn(
-        `jobs_poller: terminal outcome=delivery_unconfirmed job=${row.id} run_id=${row.run_id ?? "unknown"}: the turn ended but no delivery was confirmed. The result is in pending_jobs.result.`,
-      );
-    }
-  }
   /** Deletes finished rows older than 30 days. Open rows are left alone. */
   private prune(now = Date.now()) {
     if (
@@ -1712,7 +1640,6 @@ export class PendingJobs {
     let errorsCount = 0;
     try {
       this.prune();
-      this.checkDelivered(Date.now());
       if (!pending.length) return;
       // Only a gateway that can reach a direct connection has runs to read.
       const gateway = this.app.options.gateway as
@@ -2059,13 +1986,6 @@ export class PendingJobs {
       this.expireUnrecoverable(row);
       return false;
     }
-    if (row.outcome === "dispatch_result") {
-      // The dispatch already had the result, so the turn delivers it. Give the turn time
-      // to settle; if it died (the crash after a tool returns), the stored result is sent
-      // here instead of being lost.
-      if (Date.now() - row.created_at < DISPATCH_GRACE_MS) return false;
-      return this.deliverOnce(row, row.result ? { stored: row.result } : {});
-    }
     // A row with an id is read only by that id. The goal/window fallback is exclusively
     // for a row that never got an id.
     const candidates = row.run_id
@@ -2377,7 +2297,7 @@ export class PendingJobs {
 
   /** Keeps the run's own result on the row, not a summary of the conversation. */
   private persistResult(row: PendingJob, run: Run) {
-    if (row.outcome === "dispatch_result" || run.result === undefined) return;
+    if (run.result === undefined) return;
     this.app.store.run(
       "UPDATE pending_jobs SET result=? WHERE id=?",
       JSON.stringify(run.result).slice(0, 8000),
@@ -2583,7 +2503,7 @@ export class PendingJobs {
    */
   private async deliverOnce(
     row: PendingJob,
-    outcome: { result?: Run; notice?: string; stored?: string },
+    outcome: { result?: Run; notice?: string },
     forcedOutcome?: string,
   ): Promise<boolean> {
     const current = this.app.store.get<{
@@ -2601,11 +2521,9 @@ export class PendingJobs {
     const deliveryRow = current.run_id
       ? { ...row, run_id: current.run_id }
       : row;
-    const resultText =
-      outcome.stored ??
-      (outcome.result
-        ? JSON.stringify(outcome.result.result ?? outcome.result)
-        : undefined);
+    const resultText = outcome.result
+      ? JSON.stringify(outcome.result.result ?? outcome.result)
+      : undefined;
     const prCandidate =
       outcome.result?.result && typeof outcome.result.result === "object"
         ? (outcome.result.result as Record<string, unknown>).pr

@@ -3686,9 +3686,6 @@ export class Runtime {
           this.flushTelegramPending?.();
         }
         if (source === "job") this.pendingJobs.leaveJobTurn(conversationId);
-        // A dispatched result is delivered by this turn: close its row now that the
-        // reply is in the durable delivery list.
-        this.pendingJobs.settleTurn(conversationId);
         this.store.db.exec("SAVEPOINT request_settlement");
         try {
           if (
