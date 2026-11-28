@@ -557,6 +557,46 @@ test("expired menus and changed source selections refuse cron mutations", async 
   }
 });
 
+test("criação via rascunho confirma pelo botão, distingue once de cron e aceita instrução multilinha", async () => {
+  const f = await fixture();
+  try {
+    await f.send("/crons");
+    await f.click(f.token(/Create schedule/));
+    const prompt = f.views.at(-1)!;
+    assert.equal(prompt.forceReply, true);
+    await f.send(
+      "Repetição diária\n30 10 * * *\nAmerica/Sao_Paulo\nFazer o relatório",
+      prompt.messageId,
+    );
+    assert.match(f.views.at(-1)!.text, /Title: Repetição diária/);
+    await f.click(f.token(/Confirm create/));
+    const cronTask = f.app.tasks
+      .list()
+      .find((t) => t.title === "Repetição diária")!;
+    assert.equal(cronTask.kind, "cron");
+    assert.equal(cronTask.schedule, "30 10 * * *");
+    assert.equal(cronTask.prompt, "Fazer o relatório");
+    assert.equal(cronTask.conversationId, f.first);
+    assert.match(f.views.at(-1)!.text, /Schedule saved: Repetição diária/);
+    await f.send("/crons");
+    await f.click(f.token(/Create schedule/));
+    await f.send(
+      "Voz única\n2030-01-02T09:30:00-03:00\nAmerica/Sao_Paulo\nTarefa avulsa\nSegunda linha da instrução",
+      f.views.at(-1)!.messageId,
+    );
+    await f.click(f.token(/Confirm create/));
+    const onceTask = f.app.tasks
+      .list()
+      .find((t) => t.title === "Voz única")!;
+    assert.equal(onceTask.kind, "once");
+    assert.equal(onceTask.timezone, "America/Sao_Paulo");
+    assert.equal(onceTask.prompt, "Tarefa avulsa\nSegunda linha da instrução");
+    assert.equal(onceTask.conversationId, f.first);
+  } finally {
+    await f.close();
+  }
+});
+
 test("/crons runs a schedule now, marks it manual and does not reschedule", async () => {
   const f = await fixture();
   try {
