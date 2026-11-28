@@ -93,6 +93,10 @@ which is why the id is required.
 
 The Telegram text is HTML. A 400 whose `description` says the entities cannot be parsed is sent once more as plain text, to the same chat, topic and reply. The row is marked sent only when that second call succeeds; the refused call did not deliver a copy. Any other refusal, including a non-parse 400 such as chat not found or blocked, stays failed and is not resent. That `description` is stored on the failed row and written to the log after the secret redactor. No new environment variable is read. Who is notified, and whether a run stays silent, is unchanged.
 
+### Reading job status
+
+`/job` shows the job ID, state, elapsed time, and time of the last observation. It includes the pull request link or provider error when available. It reports when the poller has yet to observe the job and when the conversation has no job.
+
 ## Counters, retention, and old databases
 
 `poll_attempts` and `delivery_attempts` are the live counters. The old `attempts` column is left in place and is not written. On a database from before the split, `poll_attempts` is copied from `attempts` and `delivery_attempts` starts at 0. On a database that already held rows (`legacy_attempts_unknown` and the other holds), every hold is cleared and the row returns to normal polling. For `legacy_attempts_unknown`, `poll_attempts` is taken from `attempts` again and `delivery_attempts` is set to 0. The migration is idempotent: a later boot does not reset counters on a row that is no longer held. Holds no longer block deleting a conversation.
@@ -165,6 +169,12 @@ that version. The answer stays in the artifact file.
 The `requests` ledger deduplicates notices by task ID and artifact version
 for success or terminal state otherwise. Its `done` status keeps the notice
 out of model-request recovery on startup.
+
+### Code job delivery and retention
+
+When a durable task dispatches a code job, its approval card (for a write), status updates, and result go to the chat that created the task. The messages include the durable task ID.
+
+The scheduler prunes tasks in `done` or `cancelled` more than 30 days after their last update, along with their artifact directory. It keeps queued, running, interrupted, and review-ready tasks.
 
 ## Which Executor
 
@@ -311,3 +321,18 @@ A tool can return only a task id, with no row in `pending_jobs`, when the tool i
 A scheduled or system turn cannot create that check. It polls inside the turn, or it says the result is not in yet. It still does not promise to return.
 
 The tool result carries a short note in these two cases, so the instruction sits next to the id.
+
+## Sandbox provider and prerequisites
+
+The long-running code task is `sandbox_code_task` (Instabox by default). It is off until the operator configures it. Nothing in the shipped config names a machine, an account, or a repository.
+
+- `INSTABOX_ACCOUNT_ID` and `INSTABOX_MACHINE_ID` are optional. When unset, discovery uses an account only when exactly one is linked, and a machine only when exactly one is running. Zero or several is an error that lists them. There is no default machine name.
+- `INSTABOX_REPO_ALLOWLIST` (or `sandbox_code_task.allow.patterns` in `$DATA_DIR/config.yaml`) is the repository allowlist. It is empty by default, so no repository is allowed until you set it. `owner/*` matches that owner. A set environment variable wins over the file.
+
+The shared Instabox runner has write credentials. It only accepts `writes=true`, and the bot waits for approval before dispatching the job. Read-only jobs are rejected; run them in a separate environment without access to write credentials. Update the bot and both machine scripts before re-enabling Instabox.
+
+[Freestyle](https://freestyle.sh) is another hosted Linux VM sandbox ([docs](https://www.freestyle.sh/docs), [quickstart](https://www.freestyle.sh/docs/quickstart)). This feature does not use it. The shipped `sandbox_code_task` block, the `INSTABOX_*` variables, discovery, and `scripts/instabox/` target Instabox. Freestyle's current docs describe an API and a CLI for those VMs. They do not publish an MCP that runs the VMs, so an entry in the MCP list does not switch the code task to Freestyle.
+
+## Interactive turn budget
+
+An interactive turn (a message the user typed) has a wall clock budget: `interactive_turn_budget_seconds` in `config.yaml`, default 180, read at startup. When it runs out, the model is told once to hand the remaining work to the configured long-task job and end the turn, and every tool call other than the job dispatch is refused as a tool result the model can read. Scheduled runs (cron, once and goals) and async job delivery are exempt, and the 60-second MCP call deadline is unchanged.

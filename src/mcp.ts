@@ -19,6 +19,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { readAppInfo } from "./app-info.js";
 import { executorOauthUrl, McpOauthError } from "./mcp-oauth.js";
 
 /** Compile each distinct output schema once across catalog probes. */
@@ -1094,7 +1095,7 @@ export class McpGateway implements ToolGateway {
         const url = connectionUrl(config);
         const makeClient = () => {
           const client = new Client(
-            { name: "pi-agent", version: "0.5.3" },
+            { name: "pi-agent", version: readAppInfo().version ?? "0.0.0" },
             {
               capabilities: { elicitation: { form: {}, url: {} } },
               jsonSchemaValidator: this.schemas,

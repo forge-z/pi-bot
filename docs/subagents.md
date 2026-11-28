@@ -24,6 +24,8 @@ subagents:
   thinking: low # off, minimal, low, medium or high
 ```
 
+Set `subagents.enabled` to `true` in that file and restart to register the tool.
+
 An invalid value is logged and keeps its default. No environment variable is involved.
 
 ## What a subagent can do
