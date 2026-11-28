@@ -12,6 +12,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { McpGateway } from "../src/mcp.js";
+import { RECALL_DEADLINE_MS } from "../src/memory-executor.js";
 import { Runtime } from "../src/runtime.js";
 import { hash } from "../src/store.js";
 import {
@@ -278,7 +279,7 @@ test("Unavailable Executor recall exceeds its short deadline without delaying th
   try {
     await f.send(1, "Do you remember the launch?");
     assert.equal(f.calls.filter(({ name }) => name === "call").length, 1);
-    assert.ok(performance.now() - start < 2_500);
+    assert.ok(performance.now() - start < RECALL_DEADLINE_MS + 1_000);
     assert.doesNotMatch(
       f.chat.at(-1)!,
       /A saved synthetic launch detail|Inactive Markdown detail/,

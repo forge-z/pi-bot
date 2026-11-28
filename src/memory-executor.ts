@@ -6,6 +6,12 @@ import type { McpConfig, McpGateway } from "./mcp.js";
 import { EXECUTOR_MCP_URL, executorOauthUrl } from "./mcp-oauth.js";
 
 const SERVER = "executor";
+/**
+ * Budget for describe + recall through Executor. Bot Memory bounds its query
+ * embedding at 1.2 s and then answers lexically, so this must leave room for
+ * that fallback plus two Executor round trips. Matches AdvancedMemory's 3 s.
+ */
+export const RECALL_DEADLINE_MS = 3_000;
 
 export function validMemorySlug(value: unknown): value is string {
   return (
@@ -162,7 +168,7 @@ export class ExecutorMemory {
 
   private async recall(query: string, binding: string) {
     try {
-      return await memoryDeadline(1_700, async (signal) => {
+      return await memoryDeadline(RECALL_DEADLINE_MS, async (signal) => {
         const routes =
           this.routes?.binding === binding
             ? this.routes.paths
