@@ -121,23 +121,19 @@ an optional integer `maxTurns` from 1 to 50. The task keeps it in `budgetTurns` 
 every attempt, including after a retry or a rejection. Without it, `budgetTurns`
 is `0` and each attempt uses the configured value.
 
-Each attempt runs on the chat's default model and effort unless
-`durable_tasks` sets them:
+At creation, the user can ask for a model as `provider/model` and an effort
+of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. A bare model
+ID works when exactly one provider is configured. When the provider is
+ambiguous or unconfigured, the bot lists the configured providers and leaves
+the task uncreated. The scheduler resolves the model ID when it runs the task.
 
-```yaml
-durable_tasks:
-  model: my-model-id # a model ID from the provider of the task's run conversation
-  effort: high # off, minimal, low, medium, high, xhigh or max
-```
-
-`model` is a model ID only. The provider stays the one the run conversation
-was created with, which is the chat default. At each attempt the bot configures
-the run conversation with the keys that are set, next to its turn budget, the
-same way `/model` and `/thinking` do. A key that is missing keeps the chat
-default. At startup, an empty `model` or an `effort` outside that list is logged
-as `Pi-Agent: durable_tasks.<field> is invalid. Using the default.`, and that key
-keeps the chat default. A model ID that is not in the provider's catalog is not
-checked at startup, so the attempt fails when it runs.
+Each omitted value comes from the calling conversation. The task uses the
+inherited settings stated at creation on the first attempt and reads the
+conversation's current settings again on retries. Tasks created before model
+tracking inherit on their first run. Explicit choices apply on every attempt.
+`show` and `list` report the stored model. Once an attempt records a response,
+the stored model and effort describe the response used for the artifact,
+including when the configured fallback produced it.
 
 When the turn or wall-clock budget runs out, the bot asks for one final summary
 in the same execution conversation with tools disabled. The summary has up to
@@ -151,7 +147,7 @@ A successful attempt stops at `ready_for_review` and stores its answer at
 `${options.dir}/artifacts/durable/<taskId>/<attempt>.md`. The bot creates the
 directories with mode `0700` and writes the file with mode `0600` using a
 temporary file and atomic rename. The Markdown starts with `Task`, `State`,
-`Attempt`, `Finished` (UTC ISO 8601), and `Goal`, followed by a horizontal rule
+`Attempt`, `Finished` (UTC ISO 8601), `Goal`, and `Model` when known, followed by a horizontal rule
 and the assistant answer. The answer body is capped at 512 KiB of UTF-8,
 including the truncation line with the original byte length when needed.
 
@@ -159,7 +155,7 @@ An attempt that exhausts its budget, fails, or is interrupted at startup writes
 its file the same way. The file starts with
 `A execução não terminou.`, `Motivo:` with the reason as the notice words it,
 and `Tempo decorrido:` when the elapsed time is known, then `Task`, `State`,
-`Attempt`, `Recorded` and `Goal`. Below the rule is the final summary or the
+`Attempt`, `Recorded`, `Goal`, and `Model` when known. Below the rule is the final summary or the
 assistant text the run already wrote, under the same cap. With
 no text it is one line: `[A execução não produziu texto.]`, or
 `[O texto da execução não está disponível.]` where the run is not read, as at

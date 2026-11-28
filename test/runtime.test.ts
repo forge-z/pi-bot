@@ -281,6 +281,8 @@ test("the assistant policy tells the model to drive durable tasks from ordinary 
       for (const sentence of [
         "Drive durable tasks from what the user says in ordinary speech.",
         "call durable_task create with the user's goal instead of doing the work in this turn",
+        "When the user names a model or effort for the task, pass that choice to durable_task create.",
+        "If the tool asks for the provider, repeat its reply to the user without guessing.",
         "call durable_task steer with their words",
         "A durable task may dispatch a code job with writes=true.",
         "The approval card and the job result arrive in the chat where the task was created, prefixed with the task id.",

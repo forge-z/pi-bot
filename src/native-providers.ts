@@ -80,6 +80,21 @@ export function registerOfficialProviders(models: MutableModels) {
   }
 }
 
+/** Runtime registration includes the entire built-in catalog. Check which
+ * providers actually have auth configured, without refreshing credentials. */
+export async function configuredModelProviderIds(models: MutableModels) {
+  const ids = await Promise.all(
+    models.getProviders().map(async ({ id }) => {
+      try {
+        return (await models.checkAuth(id)) ? id : undefined;
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  return ids.filter((id) => id !== undefined);
+}
+
 /**
  * One `prompt({ type: "secret" })` and a real endpoint: the setup wizard can
  * store `{ type: "api_key", key }` and the catalog is usable. Providers whose

@@ -2,6 +2,8 @@
 
 From a Telegram or WhatsApp chat, ask Pi Bot to create a durable task and give it a goal. The scheduler runs the goal in a separate conversation. Ask in the original chat to list tasks, check their status, or steer a running task using its ID.
 
+To choose a model, say “run this task with opencode/glm-5.3”. Include the provider when more than one is configured. You can also ask for a specific reasoning effort. When you omit the model or effort, the task takes that value from the conversation.
+
 When the task is ready for review, ask to see its Markdown artifact. The bot returns a preview of up to 4,000 characters. To accept the result, give the task ID and the current artifact version. To request another attempt, give the task ID and a reason for rejecting the result. An interrupted task (after a failure, a budget stop or a restart) is retried the same way: reject it with a reason. The notice in the original chat has the artifact version and size; ask to see the task for its path.
 
 The scheduler removes tasks in `done` or `cancelled` and their artifacts 30 days after the last update. Code job approvals and results go to the chat that created the task. See [Durable task lifecycle and storage](jobs.md#durable-tasks).
