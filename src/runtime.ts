@@ -573,6 +573,8 @@ export class Runtime {
   private activeToolStarts = new Map<string, number>();
   private activeToolNames = new Map<string, string>();
   private activeTurnStarts = new Map<string, number>();
+  /** Stop functions for turn-level heartbeat leases, one per conversation. */
+  private turnHeartbeats = new Map<string, () => void>();
   /** Source of the request that started the turn (web/telegram/whatsapp/task/job/system). */
   private activeTurnSources = new Map<string, string>();
   /** Conversations whose interactive budget note was already injected this turn. */
@@ -672,6 +674,38 @@ export class Runtime {
           ? `${seconds} second${seconds === 1 ? "" : "s"}`
           : `${Math.floor(seconds / 60)} minute${seconds < 120 ? "" : "s"}`;
     return `${what} has been running for ${time}; your message joined that work. Send /queue <message> to keep a message for the next turn instead, or /stop to cancel this work.`;
+  }
+
+  /**
+   * Status message for a turn that outlives its first minute. A tool lease
+   * covers one call only, so a task made of many short MCP calls never reaches
+   * the heartbeat on its own. This lease spans the whole turn and shares the
+   * conversation id, so it ref-counts with the tool leases instead of opening a
+   * second status message.
+   */
+  private startTurnHeartbeat(conversationId: string) {
+    if (this.turnHeartbeats.has(conversationId)) return;
+    const heartbeat = this.options.heartbeat;
+    if (!heartbeat) return;
+    const route = longCallRoute(this.store, conversationId);
+    if (!route) return;
+    const stop = heartbeat.start(conversationId, route, () =>
+      this.turnCallState(conversationId),
+    );
+    this.turnHeartbeats.set(conversationId, stop);
+  }
+
+  /** Turn start for the heartbeat, whatever tool happens to be running. */
+  private turnCallState(conversationId: string): LongCallState | undefined {
+    const startedAt = this.activeTurnStarts.get(conversationId);
+    return startedAt === undefined ? undefined : { startedAt };
+  }
+
+  private stopTurnHeartbeat(conversationId: string) {
+    const stop = this.turnHeartbeats.get(conversationId);
+    if (!stop) return;
+    this.turnHeartbeats.delete(conversationId);
+    stop();
   }
 
   /** True when this interactive turn has passed its wall clock budget. */
@@ -3334,6 +3368,7 @@ export class Runtime {
     if (!this.activeTurnStarts.has(conversationId)) {
       this.activeTurnStarts.set(conversationId, this.now());
       this.activeTurnSources.set(conversationId, source);
+      this.startTurnHeartbeat(conversationId);
     }
     if (source !== "system")
       this.store.run(
@@ -3891,6 +3926,7 @@ export class Runtime {
           if (!stillMonitoring) {
             this.activeTurnStarts.delete(conversationId);
             this.activeTurnSources.delete(conversationId);
+            this.stopTurnHeartbeat(conversationId);
             this.budgetNoted.delete(conversationId);
             this.loopGuards.delete(conversationId);
             for (const k of this.busyNotifiedTools) {

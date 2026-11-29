@@ -228,3 +228,44 @@ test("long call: scheduled and job runs never get a heartbeat", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("turn lease: a short tool call neither duplicates nor ends the turn message", async (t) => {
+  t.mock.timers.enable({
+    apis: ["setInterval", "setTimeout", "Date"],
+    now: start,
+  });
+  const transport = fakeTransport();
+  const heartbeat = new LongCallHeartbeat(transport);
+  // The turn starts; the lease reports the turn, not a single tool.
+  const stopTurn = heartbeat.start("c1", { chat: "42" }, () => ({
+    startedAt: start,
+  }));
+
+  // A tool from the same conversation leases the same id: it ref-counts, it
+  // does not open a second status message and it does not replace the state.
+  t.mock.timers.tick(20_000);
+  const stopTool = heartbeat.start("c1", { chat: "42" }, () => ({
+    startedAt: start + 20_000,
+  }));
+  stopTool();
+  await settle();
+  assert.equal(transport.deleted.length, 0);
+
+  t.mock.timers.tick(40_000);
+  await settle();
+  assert.equal(transport.sent.length, 1);
+  // Elapsed is measured from the turn start, not from the tool.
+  assert.equal(transport.sent[0].text, longCallText(60_000));
+
+  t.mock.timers.tick(180_000);
+  await settle();
+  assert.equal(transport.sent.length, 1);
+  assert.equal(transport.edits.length, 1);
+  assert.match(transport.edits[0].text, /^still running \(4 min\)…$/);
+
+  // The turn ends: now the message goes away.
+  stopTurn();
+  await settle();
+  assert.deepEqual(transport.deleted, [501]);
+  heartbeat.close();
+});
