@@ -6,6 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Runtime } from "../src/runtime.js";
+
+/**
+ * The owner lock only has to look expired for the recovery half of this test.
+ * The child inherits the variable, so both sides agree on the window.
+ */
+const CRASH_LOCK_STALE_MS = 1_000;
+process.env.PI_OWNER_LOCK_STALE_MS ??= String(CRASH_LOCK_STALE_MS);
 import type { Task } from "../src/tasks.js";
 
 test(
@@ -46,7 +53,9 @@ test(
       const exited = new Promise((resolve) => child.once("exit", resolve));
       child.kill("SIGKILL");
       await exited;
-      await new Promise((resolve) => setTimeout(resolve, 31000));
+      await new Promise((resolve) =>
+        setTimeout(resolve, CRASH_LOCK_STALE_MS * 3),
+      );
       app = await Runtime.open({ dir, gateway: { catalog: async () => [] } });
       await (await app.conversation(task.conversationId)).waitForIdle(context);
       assert.deepEqual(app.tasks.list(), [task]);

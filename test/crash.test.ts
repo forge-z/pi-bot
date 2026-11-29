@@ -5,6 +5,13 @@ import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Runtime } from "../src/runtime.js";
+
+/**
+ * The owner lock only has to look expired for the recovery half of this test.
+ * The child inherits the variable, so both sides agree on the window.
+ */
+const CRASH_LOCK_STALE_MS = 1_000;
+process.env.PI_OWNER_LOCK_STALE_MS ??= String(CRASH_LOCK_STALE_MS);
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Telegram } from "../src/telegram.js";
 
@@ -52,7 +59,9 @@ test(
       child.kill("SIGKILL");
       await exited;
       // A stale owner lease must expire before a new owner opens the same SQLite volume.
-      await new Promise((resolve) => setTimeout(resolve, 31000));
+      await new Promise((resolve) =>
+        setTimeout(resolve, CRASH_LOCK_STALE_MS * 3),
+      );
       let sends = 0;
       app = await Runtime.open({
         dir,
