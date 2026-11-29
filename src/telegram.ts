@@ -25,6 +25,7 @@ import {
   type TelegramTypingOptions,
 } from "./telegram-typing.js";
 import { logDebug, logFailure } from "./log.js";
+import { turnTelemetry } from "./turn-telemetry.js";
 import { ReactionAck } from "./reaction-ack.js";
 import { loadHarnessConfig } from "./harness-config.js";
 import { MAX_TEXT } from "./limits.js";
@@ -2098,6 +2099,7 @@ export class Telegram {
           JSON.stringify(stored),
           delivery.id,
         );
+        turnTelemetry.delivered(delivery.id, true);
       } catch (error) {
         if (error instanceof TelegramSendRefused && error.code === 429) {
           // Later parts would hit the same limit; keep order and wait.
@@ -2132,6 +2134,7 @@ export class Telegram {
           detail,
           delivery.id,
         );
+        turnTelemetry.delivered(delivery.id, false);
         if (delivery.id.startsWith("telegram:mcp:"))
           logFailure(`Failed to send MCP card (${delivery.id})`, error);
       }

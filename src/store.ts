@@ -3,6 +3,11 @@ import { createHash } from "node:crypto";
 import type { OutboundMedia } from "./outbound.js";
 import { mkdirSync } from "node:fs";
 import { formatTelegramMessage } from "./telegram-format.js";
+import {
+  sqliteQueryEnd,
+  sqliteQueryStart,
+  turnTelemetry,
+} from "./turn-telemetry.js";
 import type {
   Credential,
   CredentialStore,
@@ -365,13 +370,28 @@ export class Store {
     }
   }
   all<T>(sql: string, ...args: (string | number | null)[]): T[] {
-    return this.db.prepare(sql).all(...args) as unknown as T[];
+    const started = sqliteQueryStart();
+    try {
+      return this.db.prepare(sql).all(...args) as unknown as T[];
+    } finally {
+      sqliteQueryEnd(started);
+    }
   }
   get<T>(sql: string, ...args: (string | number | null)[]): T | undefined {
-    return this.db.prepare(sql).get(...args) as unknown as T | undefined;
+    const started = sqliteQueryStart();
+    try {
+      return this.db.prepare(sql).get(...args) as unknown as T | undefined;
+    } finally {
+      sqliteQueryEnd(started);
+    }
   }
   run(sql: string, ...args: (string | number | null)[]) {
-    return this.db.prepare(sql).run(...args);
+    const started = sqliteQueryStart();
+    try {
+      return this.db.prepare(sql).run(...args);
+    } finally {
+      sqliteQueryEnd(started);
+    }
   }
   /**
    * Changes whenever a commit could have altered this database, from this or
@@ -471,6 +491,7 @@ export class Store {
       this.db.exec("RELEASE SAVEPOINT telegram_delivery_batch");
       throw error;
     }
+    turnTelemetry.queued(conversationId, prefix, channel, chunks.length);
   }
   authorizationVersion(
     owner: { chat: string; user: string },

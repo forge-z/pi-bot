@@ -33,6 +33,7 @@ import {
   type HarnessConfig,
 } from "./harness-config.js";
 import { APPROVAL_EXPIRE_MS, SCHEDULED_APPROVAL_REFUSAL } from "./guards.js";
+import { turnTelemetry } from "./turn-telemetry.js";
 
 export interface McpCall {
   id: string;
@@ -1117,8 +1118,15 @@ export class McpCalls {
   ) {
     // Keep the ledger outcome and all elicitation cards committed before a
     // queued operation rechecks admission. The transport queue alone ends earlier.
-    return this.serialize(conversationId, () =>
-      this.executeOnce(
+    const queuedAt = turnTelemetry.clock();
+    return this.serialize(conversationId, () => {
+      const measured = turnTelemetry.mcpCallStarted(
+        conversationId,
+        server,
+        tool,
+        queuedAt,
+      );
+      const call = this.executeOnce(
         conversationId,
         taskId,
         server,
@@ -1126,8 +1134,13 @@ export class McpCalls {
         args,
         signal,
         scheduled,
-      ),
-    );
+      );
+      call.then(
+        () => measured(true),
+        () => measured(false),
+      );
+      return call;
+    });
   }
   /** The flag that blocks actions lives per conversation and needs no provider id. Clearing
    * it keeps the history: only the pending decision goes away. */
