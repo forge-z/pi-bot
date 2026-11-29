@@ -4,10 +4,10 @@ on:
     branches: [main]
   pull_request:
 jobs:
-  verify:
+  # Type checking, style and the container are independent of the test suite, so
+  # each runs on its own runner instead of queueing behind the slowest step.
+  static:
     runs-on: ubuntu-latest
-    # The suite plus the container smoke test fits in a few minutes; this only
-    # stops a hung step from holding a runner for the six-hour default.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -20,11 +20,46 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run build
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
       - name: Offline mocked tests (no bot, API key, email or paid tools)
-        run: npm test
+        run: node --import tsx --test --test-concurrency=4 $(node scripts/test-shard.mjs ${{ matrix.shard }} 2)
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
       - name: Validate Compose (no required variables)
         run: docker compose config --quiet
       - name: Build container and inspect offline runtime
         run: |
           docker build -t pi-bot:test .
           scripts/smoke-container.sh pi-bot:test
+
+  # The required check keeps its old name so branch protection and habits do not
+  # change: it now reports on the three jobs above.
+  verify:
+    runs-on: ubuntu-latest
+    needs: [static, test, container]
+    if: always()
+    steps:
+      - name: Fail when any job failed
+        run: |
+          test "${{ needs.static.result }}" = success
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.container.result }}" = success
