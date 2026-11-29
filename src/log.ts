@@ -12,3 +12,11 @@ export function logFailure(operation: string, error: unknown) {
 export function logDebug(operation: string, error: unknown) {
   console.debug(`${operation}: ${errorShape(error)}`);
 }
+
+/**
+ * One structured metric line on the debug stream. Callers pass only numbers,
+ * ids and enum values: never message, prompt or tool-argument text.
+ */
+export function logMetric(name: string, fields: object) {
+  console.debug(`${name} ${JSON.stringify(fields)}`);
+}

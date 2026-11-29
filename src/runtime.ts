@@ -104,6 +104,7 @@ import {
   removeOwnedConversations,
 } from "./conversation-trash.js";
 import { logFailure } from "./log.js";
+import { measurePrompt, turnTelemetry } from "./turn-telemetry.js";
 import { receiptFooter, TurnReceipts } from "./turn-receipts.js";
 import lockfile from "proper-lockfile";
 import {
@@ -1653,6 +1654,9 @@ export class Runtime {
           hooks: [
             hook(GenerationTask, {
               beforeRequest: async (request, api, ctx) => {
+                turnTelemetry.prompt(String(api.conversationId), () =>
+                  measurePrompt(request.messages, app!.mcpStatus, mcpToolName),
+                );
                 const live = await api.snapshot(
                   LiveDoc,
                   api.conversationId,
@@ -3598,8 +3602,10 @@ export class Runtime {
       source === "system" && this.systemDelivers(conversationId, requestId);
     const key = `${conversationId}:${requestId}`;
     if (!this.monitors.has(key)) {
+      turnTelemetry.start(conversationId, requestId, source);
       const monitor = (async () => {
         const settled = await submission.wait(context);
+        turnTelemetry.settled(key, settled.status);
         if (this.closing) return;
         const toolNames = new Map(
           this.registry
@@ -3866,11 +3872,13 @@ export class Runtime {
         }
       })()
         .catch((error: unknown) => {
+          turnTelemetry.failed(key);
           // The request stays pending; restart recovery reattaches this monitor.
           if (!this.closing)
             logFailure("Failed to complete the request", error);
         })
         .finally(() => {
+          turnTelemetry.end(key, this.closing);
           this.monitors.delete(key);
           this.executorMemory?.finish(conversationId, requestId);
           this.advancedMemory?.finish(conversationId, requestId);
