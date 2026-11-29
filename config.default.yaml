@@ -285,7 +285,12 @@ reaction_delay_ms: 4000
 # Scheduled runs (cron, once, goals) and async job delivery are exempt, and the
 # 60-second MCP call deadline is unchanged. Read at startup; a change needs a
 # restart. Override in $DATA_DIR/config.yaml.
-interactive_turn_budget_seconds: 180
+#
+# Keep this generous for MCP-heavy work: an extraction made of dozens of short
+# tool calls is bounded by the model's latency between them, not by the network,
+# and a small budget cuts the turn halfway through a task. The long-task job and
+# its own wall clock budget remain the home for work that outlives this.
+interactive_turn_budget_seconds: 600
 
 # Durable task execution limits. Read at startup.
 durable_tasks:
