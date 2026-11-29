@@ -14,6 +14,7 @@ export function executorFixture(
   reply: (
     name: string,
     args: Record<string, unknown>,
+    signal?: AbortSignal,
   ) => CallToolResult | Promise<CallToolResult>,
 ) {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
@@ -40,7 +41,7 @@ export function executorFixture(
     else if (method === "tools/call") {
       const { name, arguments: args } = params;
       calls.push({ name, args });
-      result = await reply(name, args);
+      result = await reply(name, args, init?.signal ?? undefined);
     } else throw new Error("Unexpected MCP method");
     return Response.json({ jsonrpc: "2.0", id, result });
   };
