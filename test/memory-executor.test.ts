@@ -42,11 +42,21 @@ const lexicalFallback = executorReply({
 });
 
 function memory(t: TestContext, callDelayMs: number | undefined) {
-  const wire = executorFixture(async (name) => {
+  const wire = executorFixture(async (name, _args, signal) => {
     if (name === "describe")
       return executorReply({ items: paths.map((path) => ({ path })) });
-    if (callDelayMs === undefined) return new Promise(() => {});
-    await delay(callDelayMs);
+    // "Never answers" means pending until the recall deadline aborts the call.
+    // A promise that never settles would leave the MCP deadline timer alive and
+    // hold this process open for its full 60 s after the test had already passed.
+    if (callDelayMs === undefined)
+      return new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted by the recall deadline")),
+          { once: true },
+        );
+      });
+    await delay(callDelayMs, undefined, { signal });
     return lexicalFallback;
   });
   t.mock.method(globalThis, "fetch", wire.fetch);
