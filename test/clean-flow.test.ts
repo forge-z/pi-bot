@@ -1988,8 +1988,8 @@ test("an unsupported attachment answers with what is accepted instead of staying
         message_thread_id: 11,
         document: {
           file_id: "doc-1",
-          file_name: "contrato.pdf",
-          mime_type: "application/pdf",
+          file_name: "contrato.zip",
+          mime_type: "application/zip",
           file_size: 2048,
         },
       },

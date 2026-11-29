@@ -50,6 +50,13 @@ import {
   textDocumentTurn,
   textDocumentVerdict,
 } from "./text-document.js";
+import {
+  documentError,
+  documentTurn,
+  extractableVerdict,
+  OFFICE_DOCUMENT_TOO_LARGE,
+  PDF_DOCUMENT_TOO_LARGE,
+} from "./document-extract.js";
 import { imageVerdict, type OutboundMedia } from "./outbound.js";
 import {
   CommandError,
@@ -231,8 +238,33 @@ function imageOf(
 type TextDocumentRef = {
   fileId: string;
   fileName: string;
+  mimeType?: string;
   size?: number;
 };
+type DocumentRef = TextDocumentRef & {
+  extraction?: { kind: "pdf" | "office"; maxBytes: number };
+};
+/** A PDF or Office document read through the extraction worker. */
+function extractableDocumentOf(
+  message: NonNullable<TelegramUpdate["message"]>,
+): { document?: DocumentRef } {
+  const document = message.document;
+  if (!document?.file_id) return {};
+  const verdict = extractableVerdict({
+    fileName: document.file_name,
+    mimeType: document.mime_type,
+  });
+  if (!verdict.ok) return {};
+  return {
+    document: {
+      fileId: document.file_id,
+      fileName: document.file_name ?? "documento",
+      mimeType: document.mime_type,
+      size: document.file_size,
+      extraction: { kind: verdict.kind, maxBytes: verdict.maxBytes },
+    },
+  };
+}
 /** A document read as text, or why it is not. Image documents never get here. */
 function textDocumentOf(message: NonNullable<TelegramUpdate["message"]>): {
   document?: TextDocumentRef;
@@ -249,6 +281,7 @@ function textDocumentOf(message: NonNullable<TelegramUpdate["message"]>): {
     document: {
       fileId: document.file_id,
       fileName: document.file_name ?? "documento",
+      mimeType: document.mime_type,
       size: document.file_size,
     },
   };
@@ -900,9 +933,11 @@ export class Telegram {
     const identity = this.updateIdentity(update);
     const image = imageOf(message);
     const voice = voiceOf(message);
-    // imageOf already took image documents; only what is left can be text.
-    const textDocument = image || voice ? {} : textDocumentOf(message);
-    const document = textDocument.document;
+    // imageOf already took image documents; extraction wins over the text refusal.
+    const extractable = image || voice ? {} : extractableDocumentOf(message);
+    const textDocument =
+      image || voice || extractable.document ? {} : textDocumentOf(message);
+    const document = extractable.document ?? textDocument.document;
     if (
       !image &&
       !voice &&
@@ -1221,7 +1256,7 @@ export class Telegram {
     messageThreadId?: number,
     image?: ImageRef,
     voice?: VoiceRef,
-    document?: TextDocumentRef,
+    document?: DocumentRef,
   ) {
     const owner: TelegramOwner = {
       chat,
@@ -1318,7 +1353,7 @@ export class Telegram {
     image?: ImageRef,
     voice?: VoiceRef,
     incoming?: TelegramUpdate["message"],
-    document?: TextDocumentRef,
+    document?: DocumentRef,
   ) {
     // /new has to run before ensure(): a stuck topic receipt throws there, which is
     // the case this command exists to leave behind. It does not rewrite into /topics.
@@ -1723,16 +1758,27 @@ export class Telegram {
     }
   }
   /**
-   * Reads a text document into the turn text. Like a voice note, a failure is admitted
-   * as an origin header carrying the error, so the model tells the user. The content is
-   * only decoded: never executed, written to disk or logged.
+   * Reads a text, PDF or Office document into the turn text. Like a voice note,
+   * a failure is admitted as an origin header carrying the error, so the model
+   * tells the user. The content is never executed, written to disk or logged;
+   * PDF and Office extraction happens inside the bounded worker.
    */
   private async readTextDocument(
-    document: TextDocumentRef,
+    document: DocumentRef,
     caption: string | undefined,
   ): Promise<string> {
-    if ((document.size ?? 0) > MAX_TEXT_DOCUMENT_BYTES)
-      return textDocumentError(document.fileName, TEXT_DOCUMENT_TOO_LARGE);
+    const extraction = document.extraction;
+    const maxBytes = extraction?.maxBytes ?? MAX_TEXT_DOCUMENT_BYTES;
+    if ((document.size ?? 0) > maxBytes) {
+      const error = extraction
+        ? extraction.kind === "pdf"
+          ? PDF_DOCUMENT_TOO_LARGE
+          : OFFICE_DOCUMENT_TOO_LARGE
+        : TEXT_DOCUMENT_TOO_LARGE;
+      return extraction
+        ? documentError(document.fileName, error)
+        : textDocumentError(document.fileName, error);
+    }
     if (!this.transport.downloadFile)
       return textDocumentError(
         document.fileName,
@@ -1748,6 +1794,11 @@ export class Telegram {
       );
     }
     // admit() refuses anything over MAX_TEXT, so the content is cut to fit it.
+    if (extraction)
+      return documentTurn(document.fileName, caption, data, MAX_TEXT, {
+        fileName: document.fileName,
+        mimeType: document.mimeType,
+      });
     return textDocumentTurn(document.fileName, caption, data, MAX_TEXT);
   }
   /** Downloads one image into a model input part; on failure replies and returns undefined. */

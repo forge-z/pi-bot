@@ -38,6 +38,7 @@
     "proper-lockfile": "^4.1.2",
     "qrcode-terminal": "0.12.0",
     "typebox": "1.4.3",
+    "unpdf": "1.9.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

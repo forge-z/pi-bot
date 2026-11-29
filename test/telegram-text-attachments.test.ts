@@ -17,6 +17,7 @@ import {
   MAX_TEXT_DOCUMENT_CHARS,
   textDocumentVerdict,
 } from "../src/text-document.js";
+import { PDF_DOCUMENT_MAX_BYTES } from "../src/document-extract.js";
 
 // ---------------------------------------------------------------- pure rules
 
@@ -241,6 +242,30 @@ async function fixture(options: { download?: Download | null } = {}) {
 
 const bytes = (text: string) => new Uint8Array(Buffer.from(text));
 
+/** Valid one-page PDF with an uncompressed content stream and Helvetica. */
+function pdfWithText(text: string) {
+  const stream = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.byteLength(pdf, "latin1"));
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1))
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(pdf, "latin1"));
+}
+
 test("a .md document becomes the turn text with a header naming file, bytes and chars", async () => {
   const f = await fixture();
   try {
@@ -406,27 +431,52 @@ test("a failed download is admitted as an error and the transport error never le
   }
 });
 
-test("a PDF gets the Portuguese refusal that lists what is read, and nothing is admitted", async () => {
+test("a PDF document is downloaded and its text becomes the turn text", async () => {
   const f = await fixture();
   try {
+    const pdf = pdfWithText("Hello Telegram PDF");
+    f.content = pdf;
     await f.receive({
+      caption: "resuma",
       document: {
         file_id: "doc-pdf",
         file_name: "contrato.pdf",
         mime_type: "application/pdf",
-        file_size: 2048,
+        file_size: pdf.byteLength,
+      },
+    });
+    assert.deepEqual(f.downloads, ["doc-pdf"]);
+    const text = await f.lastUserText();
+    assert.match(
+      text,
+      /^\[document · \{"origin":"document","file":"contrato\.pdf","bytes":\d+,"chars":\d+\}\]\nresuma\nHello Telegram PDF/,
+    );
+    for (const row of f.app.store.all<{ excerpt: string }>(
+      "SELECT excerpt FROM telegram_seen",
+    ))
+      assert.ok(!row.excerpt.includes("Hello Telegram PDF"), row.excerpt);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a declared PDF over 10 MiB is refused before any download", async () => {
+  const f = await fixture();
+  try {
+    await f.receive({
+      document: {
+        file_id: "doc-pdf-big",
+        file_name: "grande.pdf",
+        mime_type: "application/pdf",
+        file_size: PDF_DOCUMENT_MAX_BYTES + 1,
       },
     });
     assert.deepEqual(f.downloads, []);
-    const answer = f.views.at(-1)!;
-    assert.match(answer, /arquivos de texto/);
-    assert.match(answer, /\.md/);
-    assert.match(answer, /\.csv/);
-    assert.match(answer, /JPEG\/PNG\/WebP\/GIF/);
-    assert.match(answer, /mensagens de voz/);
-    assert.match(answer, /PDF/);
-    assert.doesNotMatch(answer, /only read images/);
-    assert.equal(f.app.telegramChats.selection(f.owner), undefined);
+    const text = await f.lastUserText();
+    assert.match(
+      text,
+      /^\[document · \{"origin":"document","file":"grande\.pdf","error":"[^"]*10 MiB/,
+    );
   } finally {
     await f.close();
   }
