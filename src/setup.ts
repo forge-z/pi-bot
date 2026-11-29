@@ -718,7 +718,8 @@ export function readHiddenSecret(
   output: SecretOutput = process.stdout,
 ): Promise<string> {
   return new Promise((resolve) => {
-    output.write(question);
+    // Echo off first: writing the question before setRawMode leaves a window where
+    // a paste right after the prompt is echoed back with the secret in it.
     const saved: Array<[string, SecretListener]> = [];
     for (const event of ["data", "keypress"]) {
       for (const listener of input.listeners(event).slice()) {
@@ -736,6 +737,7 @@ export function readHiddenSecret(
         raw = false;
       }
     }
+    output.write(question);
     input.setEncoding?.("utf8");
     input.resume();
     let settled = false;
