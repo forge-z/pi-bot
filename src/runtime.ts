@@ -372,6 +372,19 @@ export function settleFailureReason(settled: {
   return detail ? `${category}: ${detail}` : category;
 }
 
+/**
+ * How long an unrefreshed owner lock stays authoritative, in milliseconds, from
+ * `PI_OWNER_LOCK_STALE_MS`. Production keeps 30 s; a crash-recovery test that
+ * has to wait for the lease to expire sets it small instead of sleeping 31 s.
+ * Values under 100 ms are rejected so a slow refresh never looks dead.
+ */
+export function ownerLockStaleMs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const value = Number(env.PI_OWNER_LOCK_STALE_MS);
+  return Number.isFinite(value) && value >= 100 ? value : 30_000;
+}
+
 export interface RuntimeOptions {
   dir: string;
   /** When set with externally built `models`, must be the same Store the credential adapter uses. */
@@ -984,11 +997,13 @@ export class Runtime {
     // Lock before SQLite recovery; another owner must never mark live effects uncertain.
     const { mkdir } = await import("node:fs/promises");
     await mkdir(options.dir, { recursive: true, mode: 0o700 });
+    const stale = ownerLockStaleMs(options.env ?? process.env);
     const release = await lockfile.lock(options.dir, {
       realpath: true,
       lockfilePath: `${options.dir}/owner.lock`,
-      stale: 30000,
-      update: 10000,
+      stale,
+      // Must stay below the stale window, or a live owner looks dead.
+      update: Math.max(50, Math.min(10_000, Math.floor(stale / 3))),
       retries: 0,
     });
     let app: Runtime | undefined;

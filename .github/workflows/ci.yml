@@ -1,10 +1,14 @@
 name: Verify pi-bot Telegram agent
 on:
   push:
+    branches: [main]
   pull_request:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # The suite plus the container smoke test fits in a few minutes; this only
+    # stops a hung step from holding a runner for the six-hour default.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
