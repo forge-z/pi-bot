@@ -1995,7 +1995,7 @@ test("an unsupported attachment answers with what is accepted instead of staying
       },
     });
     await f.bot.flush();
-    assert.match(f.views.at(-1)!.text, /only read images/);
+    assert.match(f.views.at(-1)!.text, /Leio arquivos de texto/);
     // nada foi admitido: nem conversa foi criada para este chat
     assert.equal(f.app.telegramChats.selection(f.owner), undefined);
   } finally {

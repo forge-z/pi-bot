@@ -40,6 +40,15 @@ import { describeImage } from "./vision.js";
 import { hash, type Delivery } from "./store.js";
 import { telegramPlainText } from "./telegram-format.js";
 import { originHeader } from "./channel.js";
+import {
+  MAX_TEXT_DOCUMENT_BYTES,
+  TEXT_DOCUMENT_DOWNLOAD_FAILED,
+  TEXT_DOCUMENT_TOO_LARGE,
+  TEXT_DOCUMENT_UNSUPPORTED,
+  textDocumentError,
+  textDocumentTurn,
+  textDocumentVerdict,
+} from "./text-document.js";
 import { imageVerdict, type OutboundMedia } from "./outbound.js";
 import {
   CommandError,
@@ -217,6 +226,31 @@ function imageOf(
       size: document.file_size,
     };
   return undefined;
+}
+type TextDocumentRef = {
+  fileId: string;
+  fileName: string;
+  size?: number;
+};
+/** A document read as text, or why it is not. Image documents never get here. */
+function textDocumentOf(message: NonNullable<TelegramUpdate["message"]>): {
+  document?: TextDocumentRef;
+  refusal?: string;
+} {
+  const document = message.document;
+  if (!document?.file_id) return {};
+  const verdict = textDocumentVerdict({
+    fileName: document.file_name,
+    mimeType: document.mime_type,
+  });
+  if (!verdict.ok) return { refusal: verdict.message };
+  return {
+    document: {
+      fileId: document.file_id,
+      fileName: document.file_name ?? "documento",
+      size: document.file_size,
+    },
+  };
 }
 function hasAttachment(message: NonNullable<TelegramUpdate["message"]>) {
   const extra = message as Record<string, unknown>;
@@ -865,9 +899,13 @@ export class Telegram {
     const identity = this.updateIdentity(update);
     const image = imageOf(message);
     const voice = voiceOf(message);
+    // imageOf already took image documents; only what is left can be text.
+    const textDocument = image || voice ? {} : textDocumentOf(message);
+    const document = textDocument.document;
     if (
       !image &&
       !voice &&
+      !document &&
       (typeof message.text !== "string" || !message.text)
     ) {
       if (message.forum_topic_created)
@@ -882,7 +920,7 @@ export class Telegram {
           this.app.store.queueTelegram(
             `telegram:clean:${update.update_id}`,
             chat,
-            "Attachment received, but for now I only read images (photo or JPEG/PNG/WebP/GIF) and voice notes.",
+            textDocument.refusal ?? TEXT_DOCUMENT_UNSUPPORTED,
             3500,
             undefined,
             messageThreadId,
@@ -923,22 +961,37 @@ export class Telegram {
       return { observed: true };
     }
     const command =
-      image || voice ? undefined : this.commandText(message.text ?? "");
+      image || voice || document
+        ? undefined
+        : this.commandText(message.text ?? "");
     const text = image
       ? message.caption?.trim() || "[image]"
       : voice
         ? "[audio]"
-        : command === "/crons"
-          ? command
-          : cronReplyReceipt(this.app, owner, message)
-            ? message.text
-            : command;
+        : document
+          ? message.caption?.trim() || "[document]"
+          : command === "/crons"
+            ? command
+            : cronReplyReceipt(this.app, owner, message)
+              ? message.text
+              : command;
     if (text === undefined) return { ignored: true };
     const fingerprint = hash(
       JSON.stringify(
         messageThreadId === undefined
-          ? [user, chat, message.text ?? text, image?.fileId]
-          : [user, chat, message.text ?? text, image?.fileId, messageThreadId],
+          ? [
+              user,
+              chat,
+              message.text ?? text,
+              image?.fileId ?? document?.fileId,
+            ]
+          : [
+              user,
+              chat,
+              message.text ?? text,
+              image?.fileId ?? document?.fileId,
+              messageThreadId,
+            ],
       ),
     );
     const previous = this.app.store.get<{ fingerprint: string }>(
@@ -1083,6 +1136,7 @@ export class Telegram {
       messageThreadId,
       image,
       voice,
+      document,
     ).then(
       (response) => {
         tracked.accepting = false;
@@ -1166,6 +1220,7 @@ export class Telegram {
     messageThreadId?: number,
     image?: ImageRef,
     voice?: VoiceRef,
+    document?: TextDocumentRef,
   ) {
     const owner: TelegramOwner = {
       chat,
@@ -1225,6 +1280,7 @@ export class Telegram {
       image,
       voice,
       update.message,
+      document,
     );
     this.app.store.run(
       "INSERT OR IGNORE INTO meta VALUES (?,?)",
@@ -1261,6 +1317,7 @@ export class Telegram {
     image?: ImageRef,
     voice?: VoiceRef,
     incoming?: TelegramUpdate["message"],
+    document?: TextDocumentRef,
   ) {
     // /new has to run before ensure(): a stuck topic receipt throws there, which is
     // the case this command exists to leave behind. It does not rewrite into /topics.
@@ -1492,14 +1549,20 @@ export class Telegram {
         }
         const picture = image ? await this.pictureTurn(image, text) : undefined;
         const spoken = voice ? await this.transcribeVoice(voice) : undefined;
-        const body = spoken?.text ?? picture?.text ?? text;
+        const read = document
+          ? await this.readTextDocument(document, incoming?.caption?.trim())
+          : undefined;
+        const body = spoken?.text ?? picture?.text ?? read ?? text;
         if (incoming && Number.isSafeInteger(incoming.message_id)) {
           rememberTelegramMessage(
             this.app.store,
             owner.chat,
             incoming.message_id,
             "usuário",
-            incoming.text ?? incoming.caption ?? body,
+            // The file content never goes into the reply memory.
+            incoming.text ??
+              incoming.caption ??
+              (document ? `[documento: ${document.fileName}]` : body),
           );
           const replied = incoming.reply_to_message;
           if (replied && Number.isSafeInteger(replied.message_id))
@@ -1657,6 +1720,34 @@ export class Telegram {
         }),
       };
     }
+  }
+  /**
+   * Reads a text document into the turn text. Like a voice note, a failure is admitted
+   * as an origin header carrying the error, so the model tells the user. The content is
+   * only decoded: never executed, written to disk or logged.
+   */
+  private async readTextDocument(
+    document: TextDocumentRef,
+    caption: string | undefined,
+  ): Promise<string> {
+    if ((document.size ?? 0) > MAX_TEXT_DOCUMENT_BYTES)
+      return textDocumentError(document.fileName, TEXT_DOCUMENT_TOO_LARGE);
+    if (!this.transport.downloadFile)
+      return textDocumentError(
+        document.fileName,
+        "this environment cannot download attachments",
+      );
+    let data: Uint8Array;
+    try {
+      ({ data } = await this.transport.downloadFile(document.fileId));
+    } catch {
+      return textDocumentError(
+        document.fileName,
+        TEXT_DOCUMENT_DOWNLOAD_FAILED,
+      );
+    }
+    // admit() refuses anything over MAX_TEXT, so the content is cut to fit it.
+    return textDocumentTurn(document.fileName, caption, data, MAX_TEXT);
   }
   /** Downloads one image into a model input part; on failure replies and returns undefined. */
   private async loadImage(
