@@ -62,7 +62,7 @@ const BINARY_MIME =
 
 /** What the bot reads, for every attachment it refuses. */
 export const ATTACHMENTS_READ =
-  "Leio arquivos de texto (.txt, .md, .csv, .json, .py e outros), imagens (JPEG/PNG/WebP/GIF) e mensagens de voz. PDF e documentos do Office precisam de extração de texto, que ainda não faço.";
+  "Leio arquivos de texto (.txt, .md, .csv, .json, .py e outros), PDF e documentos do Office (docx, xlsx, pptx), imagens (JPEG/PNG/WebP/GIF) e mensagens de voz.";
 export const TEXT_DOCUMENT_UNSUPPORTED = `Anexo recebido, mas não consigo ler este tipo de arquivo. ${ATTACHMENTS_READ}`;
 export const TEXT_DOCUMENT_TOO_LARGE =
   "o arquivo passa do limite de 1 MiB (1048576 bytes) para arquivos de texto";
