@@ -10,21 +10,27 @@
  * Size is a proxy for duration, and a stable one: the same tree always produces
  * the same split, which keeps logs comparable between runs.
  */
-import { readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 const [shardArg, totalArg] = process.argv.slice(2);
 const shard = Number(shardArg);
 const total = Number(totalArg);
-if (!Number.isInteger(shard) || !Number.isInteger(total) || total < 1 || shard < 1 || shard > total) {
-  console.error('usage: node scripts/test-shard.mjs <shard 1..total> <total>');
+if (
+  !Number.isInteger(shard) ||
+  !Number.isInteger(total) ||
+  total < 1 ||
+  shard < 1 ||
+  shard > total
+) {
+  console.error("usage: node scripts/test-shard.mjs <shard 1..total> <total>");
   process.exit(2);
 }
-const dir = join(process.cwd(), 'test');
+const dir = join(process.cwd(), "test");
 const files = readdirSync(dir)
-  .filter((name) => name.endsWith('.test.ts'))
+  .filter((name) => name.endsWith(".test.ts"))
   .map((name) => ({
-    path: join('test', name),
+    path: join("test", name),
     bytes: statSync(join(dir, name)).size,
   }))
   .sort((a, b) => b.bytes - a.bytes || (a.path < b.path ? -1 : 1));
@@ -44,4 +50,4 @@ if (!mine.length) {
   console.error(`shard ${shard}/${total} selected no test file`);
   process.exit(3);
 }
-process.stdout.write(mine.sort().join(' '));
+process.stdout.write(mine.sort().join(" "));
