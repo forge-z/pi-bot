@@ -296,7 +296,8 @@ function parseMcpList(parsed: unknown, env: Env): McpConfig[] {
     return {
       name: v.name,
       url: endpoint(v.url),
-      mode: v.mode === "deferred" ? "deferred" : "direct",
+      // Omitted stays omitted: the catalog-size rule applies only to it.
+      ...(v.mode === "direct" || v.mode === "deferred" ? { mode: v.mode } : {}),
       ...(tokenValue ? { token: tokenValue } : {}),
       ...(v.tokenFile ? { tokenFile: String(v.tokenFile) } : {}),
       ...(typeof v.tokenHeader === "string"

@@ -12,6 +12,7 @@ import { isMap, parse, parseDocument, type Document } from "yaml";
 import { DEFAULT_REACTION_DELAY_MS, reactionDelayMs } from "./reaction-ack.js";
 import { validMemorySlug } from "./memory-executor.js";
 import type { MemoryConfig } from "./memory.js";
+import { MCP_DEFER_ABOVE_BYTES } from "./mcp.js";
 import {
   WEB_CHOICES,
   type WebConfig,
@@ -109,6 +110,12 @@ export interface HarnessConfig {
    */
   interactiveTurnBudgetMs: number;
   durableTasks: DurableTaskConfig;
+  /**
+   * `mcp_defer_above_bytes`: an MCP server with no `mode` whose hideable tool
+   * schemas weigh more than this is deferred. 0 turns the rule off. Invalid or
+   * missing keeps `MCP_DEFER_ABOVE_BYTES`.
+   */
+  mcpDeferAboveBytes: number;
 }
 
 const WEB_DEFAULTS: WebConfig = {
@@ -171,6 +178,7 @@ const EMPTY: HarnessConfig = {
   whatsappAttachmentUrls: ATTACHMENT_URL_DEFAULTS,
   interactiveTurnBudgetMs: DEFAULT_INTERACTIVE_BUDGET_MS,
   durableTasks: DURABLE_TASK_DEFAULTS,
+  mcpDeferAboveBytes: MCP_DEFER_ABOVE_BYTES,
 };
 const globCache = new Map<string, RegExp | null>();
 let cache: { key: string; config: HarnessConfig } | undefined;
@@ -532,7 +540,19 @@ function configFrom(
       raw.interactive_turn_budget_seconds,
     ),
     durableTasks: durableTasksFrom(raw.durable_tasks),
+    mcpDeferAboveBytes: mcpDeferAboveBytesFrom(raw.mcp_defer_above_bytes),
   };
+}
+
+/** `mcp_defer_above_bytes`: a whole number of bytes, 0 for off. Invalid is logged and keeps the default. */
+function mcpDeferAboveBytesFrom(value: unknown) {
+  if (value === undefined || value === null) return MCP_DEFER_ABOVE_BYTES;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return value;
+  console.error(
+    "Pi-Agent: mcp_defer_above_bytes is invalid. Using the default.",
+  );
+  return MCP_DEFER_ABOVE_BYTES;
 }
 
 /** `interactive_turn_budget_seconds`; invalid is logged and keeps the default. */

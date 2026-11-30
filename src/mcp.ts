@@ -49,11 +49,13 @@ export interface McpConfig {
   name: string;
   url: string;
   /**
-   * `direct` (default, also when omitted) registers every tool with its schema.
-   * `deferred` hides schemas until `tool_search` loads them. Any other mode is rejected.
+   * `direct` registers every tool with its schema. `deferred` hides schemas
+   * until `tool_search` loads them. Omitted is direct, unless the catalog's
+   * schemas exceed `mcp_defer_above_bytes` (see `resolveMcpServerMode`).
+   * Any other mode is rejected.
    */
   mode?: McpServerMode;
-  /** Tool names that stay direct when `mode` is `deferred`. */
+  /** Tool names that stay direct when the server is deferred. */
   alwaysLoad?: string[];
   allowedTools?: string[];
   deniedTools?: string[];
@@ -74,9 +76,59 @@ export interface McpConfig {
   oauth?: "executor";
   oauthBinding?: () => string;
 }
-/** Omitted mode is direct, including the default Executor server. */
+/** Configured mode alone. Omitted is direct here; the size rule is `resolveMcpServerMode`. */
 function mcpServerMode(mode: McpConfig["mode"]): McpServerMode {
   return mode === "deferred" ? "deferred" : "direct";
+}
+/**
+ * Default for `mcp_defer_above_bytes`: a server with no `mode` is deferred when
+ * the schemas it could hide (tools outside `alwaysLoad`) weigh more than this.
+ */
+export const MCP_DEFER_ABOVE_BYTES = 16_000;
+/**
+ * The server's mode. An explicit `mode` always wins. An omitted mode is
+ * deferred when `toolCount` hideable tools weigh `catalogBytes` above
+ * `limitBytes`; a limit of 0 turns the rule off. `toolCount` and
+ * `catalogBytes` count only the tools outside `alwaysLoad`
+ * (`mcpHideableCatalog`).
+ */
+export function resolveMcpServerMode(input: {
+  mode: McpConfig["mode"];
+  toolCount: number;
+  catalogBytes: number;
+  limitBytes: number;
+}): McpServerMode {
+  if (input.mode !== undefined) return mcpServerMode(input.mode);
+  return input.limitBytes > 0 &&
+    input.toolCount > 0 &&
+    input.catalogBytes > input.limitBytes
+    ? "deferred"
+    : "direct";
+}
+/**
+ * Tools that deferral could hide and their schema bytes: name, description and
+ * input schema as discovered. The registered declaration adds a short server
+ * prefix, so this is close to, not equal to, the `turn_telemetry` catalog bytes.
+ */
+export function mcpHideableCatalog(
+  tools: readonly Pick<Tool, "name" | "description" | "inputSchema">[],
+  alwaysLoad: readonly string[] | undefined,
+): { toolCount: number; catalogBytes: number } {
+  let toolCount = 0;
+  let catalogBytes = 0;
+  for (const tool of tools) {
+    if (alwaysLoad?.includes(tool.name)) continue;
+    toolCount += 1;
+    catalogBytes += Buffer.byteLength(
+      JSON.stringify({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      }),
+      "utf8",
+    );
+  }
+  return { toolCount, catalogBytes };
 }
 function supportedMcpMode(mode: McpConfig["mode"]): boolean {
   return mode === undefined || mode === "direct" || mode === "deferred";
@@ -92,18 +144,29 @@ function mcpToolDeferred(
   return config?.mode === "deferred" && !config.alwaysLoad?.includes(toolName);
 }
 /**
- * Stamp `deferred` from server config. When every server is direct (the default
- * Executor setup, including an omitted mode), the catalog array is returned as-is.
+ * Stamp `deferred` from server config and, for a server with no `mode`, from
+ * its catalog size (`resolveMcpServerMode`). When every server resolves direct
+ * (the default Executor setup, a small catalog), the catalog array is returned as-is.
  */
 export function projectDeferredCatalog(
   catalog: readonly McpCatalog[],
   configs: readonly Pick<McpConfig, "name" | "mode" | "alwaysLoad">[],
+  limitBytes = MCP_DEFER_ABOVE_BYTES,
 ): McpCatalog[] {
-  if (!configs.some((config) => config.mode === "deferred"))
-    return catalog as McpCatalog[];
-  return catalog.map((server) => {
+  const resolved = catalog.map((server) => {
     const config = configs.find((item) => item.name === server.server);
-    if (config?.mode !== "deferred") return server;
+    if (!config) return undefined;
+    const mode = resolveMcpServerMode({
+      mode: config.mode,
+      ...mcpHideableCatalog(server.tools, config.alwaysLoad),
+      limitBytes,
+    });
+    return mode === "deferred" ? { ...config, mode } : undefined;
+  });
+  if (!resolved.some(Boolean)) return catalog as McpCatalog[];
+  return catalog.map((server, index) => {
+    const config = resolved[index];
+    if (!config) return server;
     return {
       ...server,
       mode: "deferred",

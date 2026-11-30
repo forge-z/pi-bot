@@ -597,6 +597,8 @@ export class Runtime {
   private busyNotifiedTools = new Set<string>();
   /** Wall clock budget for one interactive turn, read once at startup. */
   private readonly turnBudgetMs: number;
+  /** `mcp_defer_above_bytes`, read once at startup like the turn budget. */
+  private readonly mcpDeferAboveBytes: number;
   /** The registered long-task job dispatch tool, when this run has one. */
   private readonly longJobTool: string | undefined;
 
@@ -840,6 +842,7 @@ export class Runtime {
     const env = options.env ?? process.env;
     const config = loadHarnessConfig(env);
     this.turnBudgetMs = config.interactiveTurnBudgetMs;
+    this.mcpDeferAboveBytes = config.mcpDeferAboveBytes;
     this.longJobTool = longTaskToolName(env) || undefined;
     this.pendingJobs = new PendingJobs(this, env);
     this.store = options.store ?? new Store(options.dir);
@@ -2070,8 +2073,12 @@ export class Runtime {
       this.options.gateway instanceof McpGateway
         ? this.options.gateway.config
         : [];
-    // Direct-only catalogs (omitted mode included) keep the same server objects.
-    this.mcpStatus = projectDeferredCatalog(this.mcpStatus, configs);
+    // Direct-only catalogs (a small one with omitted mode included) keep the same server objects.
+    this.mcpStatus = projectDeferredCatalog(
+      this.mcpStatus,
+      configs,
+      this.mcpDeferAboveBytes,
+    );
     if (!this.loggedMcpStatus) {
       this.loggedMcpStatus = true;
       console.info(
