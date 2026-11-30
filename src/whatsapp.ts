@@ -16,6 +16,7 @@ import {
   type InboundMessage,
 } from "./channel.js";
 import type { OutboundMedia } from "./outbound.js";
+import { TEXT_DOCUMENT_UNSUPPORTED } from "./text-document.js";
 
 /** Baileys `DisconnectReason.loggedOut`. The session must be paired again. */
 const WHATSAPP_LOGGED_OUT = 401;
@@ -30,9 +31,6 @@ const RESEND_CAP = 100;
  * reconnect, and is still read. Not an env var: one day is the bound.
  */
 const APPEND_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-/** Same sentence Telegram sends. The file is not passed to the model. */
-const UNSUPPORTED_ATTACHMENT =
-  "Attachment received, but for now I only read images (photo or JPEG/PNG/WebP/GIF) and voice notes.";
 const IMAGE_DOCUMENT = /^image\/(jpeg|png|webp|gif)$/i;
 
 interface WaKey {
@@ -518,7 +516,7 @@ export function admitWhatsAppMessage(input: {
       chatId,
       senderId: sender,
       messageId,
-      text: UNSUPPORTED_ATTACHMENT,
+      text: TEXT_DOCUMENT_UNSUPPORTED,
       unsupported: true,
       ...(aliases.length ? { aliases } : {}),
     };
