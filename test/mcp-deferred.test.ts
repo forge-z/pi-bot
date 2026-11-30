@@ -48,7 +48,7 @@ function sectionText(app: Runtime, extension: string, key: string) {
   return found?.render(undefined as never, undefined as never);
 }
 
-test("config accepts deferred and alwaysLoad; omitted mode stays direct", () => {
+test("config accepts deferred and alwaysLoad; aggregator Executor is direct, omitted list mode stays omitted", () => {
   const base = {
     ...telegram,
     EXECUTOR_TOKEN: "synthetic-executor-key",
@@ -87,7 +87,8 @@ test("config accepts deferred and alwaysLoad; omitted mode stays direct", () => 
       },
     ]),
   }).mcp;
-  assert.equal(deferred[0]?.mode, "direct");
+  // Omitted in the list: the catalog-size rule decides (test/mcp-auto-defer.test.ts).
+  assert.equal(deferred[0]?.mode, undefined);
   assert.equal(deferred[0]?.alwaysLoad, undefined);
   assert.equal(deferred[1]?.mode, "deferred");
   assert.deepEqual(deferred[1]?.alwaysLoad, ["search_code"]);

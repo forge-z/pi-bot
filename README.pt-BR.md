@@ -95,6 +95,7 @@ Consulte [comandos e turnos em andamento](docs/durable-tasks.md#chat-commands-an
 
 Use **MCP platform** no menu de configuração para conectar Executor, Composio, Upsy ou um gateway próprio.
 Para usar uma lista personalizada de servidores, defina `MCP_CONFIG_FILE` ou `MCP_SERVERS_JSON`. Essa lista substitui os servidores selecionados no menu.
+Cada entrada dessa lista pode definir `mode` como `direct` ou `deferred`. Um servidor `deferred` deixa os schemas das ferramentas fora do prompt até o modelo carregá-los com `tool_search`; as ferramentas listadas em `alwaysLoad` continuam oferecidas. Uma entrada sem `mode` passa a ser `deferred` quando os schemas das ferramentas fora de `alwaysLoad` ultrapassam `mcp_defer_above_bytes` no `config.yaml` (padrão `16000` bytes; `0` desliga a regra). Caso contrário, continua `direct`. Um `mode` explícito nunca é substituído. Os servidores escolhidos no menu continuam `direct`. O limite é lido na inicialização.
 Consulte [a configuração e a autenticação do MCP](docs/mcp-uncertain.md#connect-mcp-servers) para ver credenciais, exemplos de servidores e classificação de ferramentas.
 
 ## Subagentes

@@ -300,6 +300,13 @@ durable_tasks:
   # Wall clock budget per attempt in milliseconds.
   wall_clock_ms: 900000
 
+# MCP list entries (MCP_CONFIG_FILE / MCP_SERVERS_JSON) without a `mode` are
+# deferred behind tool_search when their tool schemas outside `alwaysLoad`
+# weigh more than this many bytes. 0 turns the rule off. An explicit `mode`
+# always wins; servers chosen in setup stay direct. Omitted uses the built-in
+# default (16000). Read at startup; a change needs a restart.
+# mcp_defer_above_bytes: 16000
+
 # /receipt always works. Enable this to append a short line to final chat replies.
 turn_receipt:
   footer: false

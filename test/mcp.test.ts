@@ -180,7 +180,6 @@ for (const source of ["MCP_CONFIG_FILE", "MCP_SERVERS_JSON"] as const) {
         {
           name: "alpha",
           url: "https://mcp.example/mcp",
-          mode: "direct",
           token: "synthetic-token",
           deniedTools: ["delete"],
         },
