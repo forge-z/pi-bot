@@ -258,7 +258,7 @@ test("self-hosted stores the URL on the volume and the token as a credential", a
   assert.equal(server?.url, "https://gateway.example/v1/mcp");
   assert.equal(server?.token, "rnl_secret");
   assert.equal(server?.tokenHeader, "X-Api-Key");
-  assert.equal(server?.mode, "direct");
+  assert.equal(server?.mode, undefined);
 
   const bearer = readConfig(telegram, {
     record: {

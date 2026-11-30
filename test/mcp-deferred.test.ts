@@ -48,7 +48,7 @@ function sectionText(app: Runtime, extension: string, key: string) {
   return found?.render(undefined as never, undefined as never);
 }
 
-test("config accepts deferred and alwaysLoad; aggregator Executor is direct, omitted list mode stays omitted", () => {
+test("config accepts deferred and alwaysLoad; aggregator Executor defers by size, explicit mode wins", () => {
   const base = {
     ...telegram,
     EXECUTOR_TOKEN: "synthetic-executor-key",
@@ -59,7 +59,7 @@ test("config accepts deferred and alwaysLoad; aggregator Executor is direct, omi
     EXECUTOR_MCP_URL: "https://executor.example/mcp",
   }).mcp[0];
   assert.equal(omitted?.name, "executor");
-  assert.equal(omitted?.mode, "direct");
+  assert.equal(omitted?.mode, undefined);
   assert.equal(omitted?.alwaysLoad, undefined);
 
   const explicit = readConfig({
