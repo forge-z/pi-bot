@@ -276,7 +276,7 @@ test(
         "bot",
       );
       assert.deepEqual(mcpServersFromAggregators({}, oauth), [
-        { name: "executor", url: oauthUrl, mode: "direct", oauth: "executor" },
+        { name: "executor", url: oauthUrl, oauth: "executor" },
       ]);
 
       await runSetup(dir, [

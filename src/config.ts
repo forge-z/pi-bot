@@ -185,7 +185,6 @@ export function mcpServersFromAggregators(
       servers.push({
         name: "executor",
         url,
-        mode: "direct",
         oauth: "executor",
       });
   } else if (wantExecutor) {
@@ -194,7 +193,6 @@ export function mcpServersFromAggregators(
       servers.push({
         name: "executor",
         url: endpoint(url),
-        mode: "direct",
         token: executorToken,
       });
   }
@@ -212,7 +210,6 @@ export function mcpServersFromAggregators(
       servers.push({
         name: COMPOSIO_SERVER_NAME,
         url: normalized,
-        mode: "direct",
         token: composioKey,
         tokenHeader: composioAuthHeader(normalized),
         ...(sendUser && composioUser ? { userId: composioUser } : {}),
@@ -223,7 +220,6 @@ export function mcpServersFromAggregators(
     servers.push({
       name: UPSY_SERVER_NAME,
       url: endpoint(UPSY_MCP_URL),
-      mode: "direct",
     });
   }
   if (wantSelf) {
@@ -235,7 +231,6 @@ export function mcpServersFromAggregators(
       servers.push({
         name: SELF_HOSTED_SERVER_NAME,
         url: endpoint(url),
-        mode: "direct",
         ...(selfToken ? { token: selfToken } : {}),
         ...(tokenHeader ? { tokenHeader } : {}),
       });

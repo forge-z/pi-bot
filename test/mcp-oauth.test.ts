@@ -827,7 +827,7 @@ test("Upsy on the volume is listed like the other MCP servers", async () => {
     assert.equal(server?.name, "upsy");
     assert.equal(server?.url, UPSY_MCP_URL);
     assert.equal(server?.token, undefined);
-    assert.equal(server?.mode, "direct");
+    assert.equal(server?.mode, undefined);
     const vault: OauthVault = {
       read: () => credential({ access: "access-secret" }),
       write: () => {},
