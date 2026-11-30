@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import lockfile from "proper-lockfile";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { readConfig, SetupRequiredError } from "../src/config.js";
+import { TEXT_DOCUMENT_UNSUPPORTED } from "../src/text-document.js";
 import {
   ChannelNotSent,
   ChannelOffline,
@@ -3082,7 +3083,7 @@ test("video and non-image documents get the Telegram notice and do not start a t
     sentIds: new Set(),
   });
   assert.equal(video?.unsupported, true);
-  assert.match(video?.text ?? "", /only read images/);
+  assert.equal(video?.text, TEXT_DOCUMENT_UNSUPPORTED);
   assert.equal((video?.text ?? "").includes("look"), false);
   const pdf = admitWhatsAppMessage({
     raw: {
@@ -3135,7 +3136,7 @@ test("video and non-image documents get the Telegram notice and do not start a t
     const notice = app.store.get<Delivery>(
       "SELECT * FROM deliveries WHERE id LIKE 'whatsapp:unsupported:%'",
     );
-    assert.match(notice?.text ?? "", /only read images/);
+    assert.match(notice?.text ?? "", /Leio arquivos de texto/);
     assert.equal(notice?.parseMode, null);
   } finally {
     await gateway.close();
