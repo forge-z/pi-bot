@@ -3,10 +3,15 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  createModels,
+  type MutableModels,
+  type Provider,
+} from "@earendil-works/pi-ai/models";
 import {
   fauxProvider,
   fauxAssistantMessage,
+  type FauxProviderHandle,
 } from "@earendil-works/pi-ai/providers/faux";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Runtime } from "../src/runtime.js";
@@ -15,6 +20,7 @@ import { linkChat } from "./link-chat.js";
 import { Telegram, type TelegramUpdate } from "../src/telegram.js";
 import type { TelegramReplyMarkup } from "../src/telegram-controls.js";
 import { discardTelegramControls } from "../src/telegram-controls.js";
+import { accountProvider } from "../src/provider-accounts.js";
 
 const message = (id: number, text: string): TelegramUpdate => ({
   update_id: id,
@@ -45,7 +51,9 @@ interface View {
   text: string;
   markup: TelegramReplyMarkup;
 }
-async function fixture() {
+async function fixture(
+  extra?: (models: MutableModels, second: FauxProviderHandle) => void,
+) {
   const dir = await mkdtemp(join(tmpdir(), "pi-model-menu-"));
   const models = createModels();
   const first = fauxProvider({ models: [{ id: "faux-1", reasoning: true }] });
@@ -66,6 +74,7 @@ async function fixture() {
     name: "Desconectado",
     auth: {},
   });
+  extra?.(models, second);
   const options = { dir, models, gateway: { catalog: async () => [] } };
   let app = await Runtime.open(options);
   const anchor = await app.create("Web anchor");
@@ -557,5 +566,160 @@ test("revocation followed by regrant never revives old menus and permanent clean
     );
   } finally {
     await f.close();
+  }
+});
+
+// Synthetic values only. None of them is a real credential.
+const ACCOUNT_KEY = "synthetic-account-key-trabalho-0001";
+const DEFAULT_KEY = "synthetic-account-key-default-0002";
+
+test("/model lists provider × account × model; the chosen account id round-trips through the menu", async () => {
+  const f = await fixture((models, second) => {
+    models.setProvider({
+      ...fauxProvider({ provider: "third", models: [{ id: "t-1" }] }).provider,
+      name: "Terceiro",
+    });
+    const account = (
+      id: string,
+      label: string,
+      key: () => string | undefined,
+    ) =>
+      models.setProvider(accountProvider(second.provider, { id, label }, key));
+    account("second:trabalho", "Trabalho", () => ACCOUNT_KEY);
+    // No credential, and a credential source that fails: neither is listed nor breaks the list.
+    account("second:vazia", "Vazia", () => undefined);
+    account("second:quebrada", "Quebrada", () => {
+      throw new Error("unreadable credential file");
+    });
+  });
+  try {
+    const result = (await f.send("/model")) as { conversationId: string };
+    const id = result.conversationId;
+    const labels = f.views
+      .at(-1)!
+      .markup.inline_keyboard.flat()
+      .map((b) => b.text);
+    // Accounts sit right after their provider, not at the end of the registry.
+    assert.deepEqual(labels.slice(0, 4), [
+      "✓ Primeiro (1)",
+      "Segundo (19)",
+      "Segundo · Trabalho (19)",
+      "Terceiro (1)",
+    ]);
+    assert.doesNotMatch(
+      JSON.stringify(f.views),
+      /Vazia|Quebrada|synthetic-account-key/,
+    );
+    await f.click(f.token(/Segundo · Trabalho/));
+    assert.match(
+      f.views.at(-1)!.text,
+      /Select a model from Segundo · Trabalho/,
+    );
+    await f.click(f.token(/Modelo 3 · model-3$/));
+    const saved = await f.app.settings.conversation(id);
+    assert.equal(saved.provider, "second:trabalho");
+    assert.equal(saved.modelId, "model-3");
+    // Reopening shows the exact id and marks the same account and model.
+    await f.send("/model");
+    assert.match(f.views.at(-1)!.text, /Current: second:trabalho\/model-3/);
+    f.token(/^✓ Segundo · Trabalho \(19\)$/);
+    f.token(/^Segundo \(19\)$/);
+    await f.click(f.token(/Segundo · Trabalho/));
+    f.token(/^✓ Modelo 3 · model-3$/);
+    // The menu accepts the id it handed out again.
+    await f.click(f.token(/Modelo 4 · model-4$/));
+    assert.deepEqual(
+      (({ provider, modelId }) => ({ provider, modelId }))(
+        await f.app.settings.conversation(id),
+      ),
+      { provider: "second:trabalho", modelId: "model-4" },
+    );
+    assert.doesNotMatch(JSON.stringify(f.views), /synthetic-account-key/);
+  } finally {
+    await f.close();
+  }
+});
+
+test("switching account keeps the open conversation; the next call uses the new account", async () => {
+  const calls: { provider: string; apiKey?: string }[] = [];
+  const previous = process.env.SECOND_SYNTHETIC_KEY;
+  process.env.SECOND_SYNTHETIC_KEY = DEFAULT_KEY;
+  const f = await fixture((models, second) => {
+    const record = (provider: string, apiKey?: string) =>
+      calls.push({ provider, apiKey });
+    const recording: Provider = {
+      ...second.provider,
+      auth: {
+        apiKey: {
+          name: "Second key",
+          resolve: async ({ ctx, credential }) => {
+            const key =
+              credential?.key ?? (await ctx.env("SECOND_SYNTHETIC_KEY"));
+            return key ? { auth: { apiKey: key }, source: "test" } : undefined;
+          },
+        },
+      },
+      stream: (model, context, options) => {
+        record(model.provider, options?.apiKey);
+        return second.provider.stream(model, context, options);
+      },
+      streamSimple: (model, context, options) => {
+        record(model.provider, options?.apiKey);
+        return second.provider.streamSimple(model, context, options);
+      },
+    };
+    models.setProvider(recording);
+    models.setProvider(
+      accountProvider(
+        recording,
+        { id: "second:trabalho", label: "Trabalho" },
+        () => ACCOUNT_KEY,
+      ),
+    );
+  });
+  try {
+    const result = (await f.send("/model")) as { conversationId: string };
+    const id = result.conversationId;
+    await f.click(f.token(/^Segundo \(19\)$/));
+    await f.click(f.token(/Modelo 1 · model-1$/));
+    f.second.setResponses([
+      fauxAssistantMessage("Resposta da conta padrão"),
+      fauxAssistantMessage("Resposta da conta Trabalho"),
+    ]);
+    await f.send("Antes da troca");
+    await (await f.app.conversation(id)).waitForIdle(context);
+    await f.bot.flush();
+    assert.equal(calls.at(-1)?.apiKey, DEFAULT_KEY);
+    const before = (await f.app.snapshot(id)).view.entries;
+    assert.ok(before.length > 0);
+
+    await f.send("/model");
+    await f.click(f.token(/Segundo · Trabalho/));
+    await f.click(f.token(/Modelo 1 · model-1$/));
+    assert.equal(
+      (await f.app.settings.conversation(id)).provider,
+      "second:trabalho",
+    );
+    // The switch itself neither calls the model nor rewrites the transcript.
+    assert.equal(calls.length, 1);
+    assert.deepEqual((await f.app.snapshot(id)).view.entries, before);
+
+    const next = (await f.send("Depois da troca")) as {
+      conversationId: string;
+    };
+    assert.equal(next.conversationId, id);
+    await (await f.app.conversation(id)).waitForIdle(context);
+    await f.bot.flush();
+    assert.equal(calls.length, 2);
+    // The base API still sees its real provider id; the credential is the account's.
+    assert.deepEqual(calls.at(-1), { provider: "second", apiKey: ACCOUNT_KEY });
+    const after = (await f.app.snapshot(id)).view.entries;
+    assert.deepEqual(after.slice(0, before.length), before);
+    assert.ok(after.length > before.length);
+    assert.doesNotMatch(JSON.stringify(f.views), /synthetic-account-key/);
+  } finally {
+    await f.close();
+    if (previous === undefined) delete process.env.SECOND_SYNTHETIC_KEY;
+    else process.env.SECOND_SYNTHETIC_KEY = previous;
   }
 });
