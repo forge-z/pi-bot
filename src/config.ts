@@ -33,11 +33,17 @@ import {
   subscriptionSetupPending,
 } from "./subscription-auth.js";
 import {
+  accountBaseProvider,
   canonicalProviderId,
   isApiKeyProviderId,
   isOfficialProviderId,
   registerOfficialProviders,
 } from "./native-providers.js";
+import {
+  accountCredentialEnvNames,
+  accountProvider,
+  parseProviderAccounts,
+} from "./provider-accounts.js";
 
 type Env = Record<string, string | undefined>;
 const secret = (env: Env, name: string) =>
@@ -833,15 +839,39 @@ async function registerLlmApiKeyProvider(
   if (!rawBase && !key) throw new SetupRequiredError();
   if (!rawBase) throw new SetupRequiredError("provider endpoint");
   if (!key) throw new SetupRequiredError("API key");
-  const baseUrl = endpoint(rawBase);
-  let catalog = parseLlmModels(env.LLM_MODELS);
+  await registerCompatProvider(models, env, deps.fetch ?? fetch, {
+    id: LLM_PROVIDER_ID,
+    baseUrl: endpoint(rawBase),
+    key,
+    models: env.LLM_MODELS,
+  });
+}
+
+/** One OpenAI-compatible provider: the `llm` reserve or an extra `llm:<label>` account. */
+async function registerCompatProvider(
+  models: MutableModels,
+  env: Env,
+  fetchImpl: typeof fetch,
+  compat: {
+    id: string;
+    baseUrl: string;
+    key: string;
+    models: string | undefined;
+    label?: string;
+  },
+) {
+  const { id, baseUrl, key } = compat;
+  // An extra account names itself in errors; the reserve keeps its env var names.
+  const where = compat.label ? `MODEL_ACCOUNTS ${id}` : "LLM_BASE_URL";
+  const declare = compat.label ? `models for ${id}` : "LLM_MODELS";
+  let catalog = parseLlmModels(compat.models);
   if (!catalog) {
     try {
-      catalog = await discoverLlmModels(baseUrl, key, deps.fetch ?? fetch);
+      catalog = await discoverLlmModels(baseUrl, key, fetchImpl);
     } catch (error) {
       const reason = error instanceof Error ? ` (${error.message})` : "";
       throw new Error(
-        `Model catalog unavailable at LLM_BASE_URL${reason}; set LLM_MODELS explicitly.`,
+        `Model catalog unavailable at ${where}${reason}; set ${declare} explicitly.`,
       );
     }
     // Discovery reports ids only, so every model would claim no reasoning and offer
@@ -859,25 +889,19 @@ async function registerLlmApiKeyProvider(
         ) ?? catalog;
   }
   if (!catalog.length)
-    throw new Error(
-      "No models available. Check LLM_BASE_URL or set LLM_MODELS.",
-    );
-  catalog = await applyOllamaThinking(
-    baseUrl,
-    key,
-    catalog,
-    deps.fetch ?? fetch,
-  );
+    throw new Error(`No models available. Check ${where} or set ${declare}.`);
+  catalog = await applyOllamaThinking(baseUrl, key, catalog, fetchImpl);
+  const name = providerNameFromEndpoint(baseUrl);
   models.setProvider(
     createProvider({
-      id: LLM_PROVIDER_ID,
-      name: providerNameFromEndpoint(baseUrl),
+      id,
+      name: compat.label ? `${name} · ${compat.label}` : name,
       baseUrl,
       models: catalog.map((model) => ({
         id: model.id,
         name: model.id,
         api: "openai-completions" as const,
-        provider: LLM_PROVIDER_ID,
+        provider: id,
         baseUrl,
         // The declared input is what the provider uses to decide whether an image
         // part is sent or replaced by a text marker; LLM_INPUT declares it.
@@ -989,10 +1013,67 @@ export function officialModels(credentials?: CredentialStore): MutableModels {
 }
 
 /**
+ * Extra accounts from `MODEL_ACCOUNTS`, each its own provider id. Registered
+ * after the existing providers, so the first provider (the default) is
+ * unchanged. A keyless or unreachable extra account is skipped, not fatal.
+ */
+async function registerProviderAccounts(
+  models: MutableModels,
+  env: Env,
+  credentials: CredentialStore | undefined,
+  deps: { fetch?: typeof fetch },
+) {
+  for (const account of parseProviderAccounts(env.MODEL_ACCOUNTS)) {
+    if (!account.active) continue;
+    const ref = account.credential;
+    const readKey = (stored: Credential | undefined) =>
+      "env" in ref
+        ? operatorSecret(env, ref.env)
+        : stored?.type === "api_key"
+          ? stored.key?.trim() || undefined
+          : undefined;
+    if (account.provider !== LLM_PROVIDER_ID) {
+      models.setProvider(
+        accountProvider(
+          accountBaseProvider(account.provider)!,
+          account,
+          readKey,
+        ),
+      );
+      continue;
+    }
+    try {
+      const stored =
+        "store" in ref && credentials
+          ? await readCredential(credentials, account.id)
+          : undefined;
+      const key = readKey(stored);
+      if (!key) {
+        console.warn(
+          `Model account ${account.id}: no credential found; not offered.`,
+        );
+        continue;
+      }
+      await registerCompatProvider(models, env, deps.fetch ?? fetch, {
+        id: account.id,
+        baseUrl: endpoint(account.baseUrl!),
+        key,
+        models: account.models,
+        label: account.label,
+      });
+    } catch (error) {
+      console.warn(
+        `Model account ${account.id} unavailable: ${startupErrorMessage(error)}`,
+      );
+    }
+  }
+}
+
+/**
  * Runtime registry. With a credential store, every built-in pi-ai provider is
  * registered (ChatGPT/Codex OAuth included). The generic `llm` provider is
  * registered only as a compat reserve, and never when an official CLI setup
- * is already complete.
+ * is already complete. Extra accounts from `MODEL_ACCOUNTS` come last.
  */
 export async function bootstrapModels(
   credentials: CredentialStore | undefined,
@@ -1001,6 +1082,19 @@ export async function bootstrapModels(
     fetch?: typeof fetch;
     stored?: StoredSetup;
   } = {},
+): Promise<MutableModels> {
+  const models = await bootstrapBaseModels(credentials, env, deps);
+  await registerProviderAccounts(models, env, credentials, deps);
+  return models;
+}
+
+async function bootstrapBaseModels(
+  credentials: CredentialStore | undefined,
+  env: Env,
+  deps: {
+    fetch?: typeof fetch;
+    stored?: StoredSetup;
+  },
 ): Promise<MutableModels> {
   const models = createModels(credentials ? { credentials } : {});
   if (credentials) registerOfficialProviders(models);
@@ -1205,6 +1299,15 @@ export function secretRedactor(
       .map((name) => name.replace(/_FILE$/, "")),
   );
   const values = [...names].map((name) => secret(env, name));
+  // Account secrets may use any env name; an unreadable file is just not configured.
+  for (const name of accountCredentialEnvNames(env.MODEL_ACCOUNTS)) {
+    if (names.has(name)) continue;
+    try {
+      values.push(secret(env, name));
+    } catch {
+      /* Nothing to redact: the account cannot read it either. */
+    }
+  }
   for (const server of mcp) {
     if (server.token) values.push(server.token);
     if (server.tokenFile)

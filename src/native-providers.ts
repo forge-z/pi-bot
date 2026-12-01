@@ -19,9 +19,30 @@ const LEGACY_ALIASES: Record<string, string> = {
   "opencode-zen": "opencode",
 };
 
+/**
+ * Separates a provider from an extra account: `openai:trabalho`. Provider ids,
+ * model ids after `/`, and the `llm-vision`/`llm-audio` credential rows never
+ * contain it, so the suffix cannot collide with them.
+ */
+export const ACCOUNT_SEPARATOR = ":";
+
+/**
+ * Resolves legacy aliases on the provider part only. An account suffix survives,
+ * so two accounts of one provider never collapse into the same id.
+ */
 export function canonicalProviderId(id: string) {
   const value = id.trim().toLowerCase();
-  return LEGACY_ALIASES[value] ?? value;
+  const at = value.indexOf(ACCOUNT_SEPARATOR);
+  const provider = at === -1 ? value : value.slice(0, at);
+  const canonical = LEGACY_ALIASES[provider] ?? provider;
+  return at === -1 ? canonical : `${canonical}${value.slice(at)}`;
+}
+
+/** The pi-ai (or `llm`) provider behind an instance id; a plain id is its own provider. */
+export function providerOfInstance(id: string) {
+  const canonical = canonicalProviderId(id);
+  const at = canonical.indexOf(ACCOUNT_SEPARATOR);
+  return at === -1 ? canonical : canonical.slice(0, at);
 }
 
 export function isOfficialProviderId(id: string) {
@@ -71,13 +92,32 @@ function anthropicApiKeyProvider(): Provider {
   };
 }
 
+/** The provider object the runtime registers for an official id. */
+function runtimeProvider(provider: Provider) {
+  return provider.id === "anthropic" ? anthropicApiKeyProvider() : provider;
+}
+
 /** Registers every built-in pi-ai provider. Anthropic OAuth is left off. */
 export function registerOfficialProviders(models: MutableModels) {
   for (const provider of officialProviders()) {
-    models.setProvider(
-      provider.id === "anthropic" ? anthropicApiKeyProvider() : provider,
-    );
+    models.setProvider(runtimeProvider(provider));
   }
+}
+
+/**
+ * Official providers that can carry extra accounts: the ones the setup wizard
+ * offers with a single API key. One secret is one account.
+ */
+export function accountBaseProvider(id: string) {
+  const canonical = canonicalProviderId(id);
+  if (
+    !setupChoices().some(
+      (choice) => choice.kind === "native" && choice.id === canonical,
+    )
+  )
+    return undefined;
+  const provider = officialProvider(canonical);
+  return provider ? runtimeProvider(provider) : undefined;
 }
 
 /** Runtime registration includes the entire built-in catalog. Check which

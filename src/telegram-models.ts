@@ -12,6 +12,7 @@ import {
 import type { TelegramTransport } from "./telegram.js";
 import { hash } from "./store.js";
 import { LLM_PROVIDER_ID } from "./config.js";
+import { providerOfInstance } from "./native-providers.js";
 
 const PAGE_SIZE = 8;
 const guidance =
@@ -68,7 +69,23 @@ async function providers(app: Runtime): Promise<Provider[]> {
       }
     }),
   );
-  return rows.filter((row): row is Provider => !!row);
+  return byAccount(rows.filter((row): row is Provider => !!row));
+}
+/**
+ * Provider × account: extra accounts (`openai:trabalho`) follow their provider,
+ * the provider's own account first. Registration order is kept otherwise.
+ */
+function byAccount(rows: Provider[]) {
+  const group = new Map<string, number>();
+  for (const row of rows) {
+    const base = providerOfInstance(row.id);
+    if (!group.has(base)) group.set(base, group.size);
+  }
+  const key = (row: Provider) => {
+    const base = providerOfInstance(row.id);
+    return group.get(base)! * 2 + (row.id === base ? 0 : 1);
+  };
+  return rows.sort((a, b) => key(a) - key(b));
 }
 const same = (a: ModelSettings, b: ModelSettings) =>
   a.provider === b.provider && a.modelId === b.modelId && a.effort === b.effort;
