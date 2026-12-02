@@ -490,6 +490,13 @@ export class Runtime {
   private readonly executorMemoryApp?: string;
   private readonly executorMemory?: ExecutorMemory;
 
+  /** What /status prints for memory: backend plus, on local, the file sizes. */
+  memoryStatusLine() {
+    if (this.executorMemoryApp) return `executor (${this.executorMemoryApp})`;
+    if (this.advancedMemory) return "advanced (SQLite)";
+    return this.memory ? this.memory.status() : "disabled";
+  }
+
   showMemory() {
     return (
       this.memory?.show() ??
