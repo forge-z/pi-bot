@@ -20,6 +20,8 @@ import { hash } from "./store.js";
 
 export const MEMORY_FILE = "MEMORY.md";
 export const MEMORY_LIMIT = 8_000;
+export const PROFILE_FILE = "PROFILE.md";
+export const PROFILE_LIMIT = 4_000;
 const DAILY_CONTEXT_LIMIT = 2_000;
 const DAILY_TRUNCATED = "[Earlier daily notes truncated]\n";
 const FILE_LIMIT = 64_000;
@@ -118,7 +120,7 @@ export class MemoryFiles {
   }
 
   private path(name: string) {
-    if (name !== MEMORY_FILE && !DAILY.test(name))
+    if (name !== MEMORY_FILE && name !== PROFILE_FILE && !DAILY.test(name))
       throw new Error("Invalid memory file name");
     return join(this.dir, name);
   }
@@ -195,8 +197,10 @@ export class MemoryFiles {
     );
   }
 
-  backupDurable(expected: string, timestamp: number) {
-    const current = this.readFile(MEMORY_FILE)?.bytes;
+  backupDurable(expected: string, timestamp: number, name = MEMORY_FILE) {
+    if (name !== MEMORY_FILE && name !== PROFILE_FILE)
+      throw new Error("Invalid memory backup name");
+    const current = this.readFile(name)?.bytes;
     if (!current?.equals(Buffer.from(expected))) return null;
     const directory = join(this.dir, "backups");
     let created = false;
@@ -211,7 +215,7 @@ export class MemoryFiles {
         throw new Error("Unsafe memory backup directory");
       const iso = new Date(timestamp).toISOString();
       const stamp = `${iso.slice(0, 10)}-${iso.slice(11, 19).replaceAll(":", "")}`;
-      const path = join(directory, `MEMORY-${stamp}.md`);
+      const path = join(directory, `${name.slice(0, -3)}-${stamp}.md`);
       syncDirectory(this.dir);
       writeAtomically(path, current, true);
       return path;

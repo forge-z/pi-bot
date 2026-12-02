@@ -41,12 +41,29 @@ function pendingResponse() {
 function plan(
   replacement: string,
   removed: ToolCall["arguments"]["removed"] = [],
+  extra: Record<string, unknown> = {},
 ) {
   return fauxAssistantMessage(
-    [fauxToolCall("consolidate_memory", { replacement, removed })],
+    [fauxToolCall("consolidate_memory", { replacement, removed, ...extra })],
     { stopReason: "toolUse" },
   );
 }
+
+const PROFILE = `## Contexto de vida
+- Mora em Lisboa
+- Trabalha com software
+- Tem dois gatos
+
+## Autonomia
+- Age sem perguntar em tarefas reversiveis
+- Pergunta antes de enviar mensagens a terceiros
+- Pergunta antes de gastar dinheiro
+
+## Estilo
+- Respostas curtas
+- Sem tabelas
+- Portugues informal
+`;
 
 async function fixture(t: TestContext, original = ORIGINAL) {
   // Load inside each test so the base-tree RED run reports all test names.
@@ -81,7 +98,8 @@ async function fixture(t: TestContext, original = ORIGINAL) {
     assert.equal(await readFile(memory, "utf8"), original);
     assert.deepEqual(await readdir(join(dir, "memory")), ["MEMORY.md"]);
   }
-  return { dir, memory, backups, note, run, unchanged };
+  const profile = join(dir, "memory", "PROFILE.md");
+  return { dir, memory, backups, profile, note, run, unchanged };
 }
 
 test("writes nothing when the model throws or reports an error", async (t) => {
@@ -390,4 +408,173 @@ test("the existing scheduler admits one nightly run at 03:00 local time across a
   await second.tick();
   await second.close();
   assert.equal(calls, 2);
+});
+
+test("writes PROFILE.md from the same consolidation call and keeps MEMORY.md correct", async (t) => {
+  const f = await fixture(t);
+  let calls = 0;
+  const result = await f.run(async (context) => {
+    calls++;
+    assert.deepEqual(
+      context.tools?.map(({ name }) => name),
+      ["consolidate_memory"],
+    );
+    return plan(`${FACT}\n`, [DUPLICATE], { profile: PROFILE });
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.status, "applied");
+  assert.equal(result.reason, undefined);
+  assert.equal("profile_skipped" in result, false);
+  assert.equal(await readFile(f.memory, "utf8"), `${FACT}\n`);
+  assert.equal(await readFile(f.profile, "utf8"), PROFILE);
+  assert.deepEqual(await readdir(f.backups), ["MEMORY-2026-11-26-030000.md"]);
+});
+
+test("writes no PROFILE.md for an invalid plan or when neither file would change", async (t) => {
+  const f = await fixture(t, `${FACT}\n`);
+  const kept = await f.run(
+    plan(`${FACT}\n`, [], { profile: PROFILE.replace("## Estilo", "## X") }),
+  );
+  assert.equal(kept.status, "noop");
+  assert.equal(kept.reason, "no_changes");
+  const invalid = await f.run(plan("", [], { profile: PROFILE }));
+  assert.equal(invalid.reason, "invalid_plan");
+  await f.unchanged();
+});
+
+test("rejects an empty, invalid or over-limit profile but still applies memory", async (t) => {
+  const { PROFILE_LIMIT } = await import("../src/memory-files.js");
+  assert.equal(PROFILE_LIMIT, 4_000);
+  const oversized = PROFILE.replace(
+    "- Respostas curtas",
+    `- Respostas curtas ${"é".repeat(2_000)}`,
+  );
+  assert.ok(Buffer.byteLength(oversized) > PROFILE_LIMIT);
+  const reordered = PROFILE.replace("## Autonomia", "## Temp")
+    .replace("## Estilo", "## Autonomia")
+    .replace("## Temp", "## Estilo");
+  const short = PROFILE.replace("- Sem tabelas\n- Portugues informal\n", "");
+  for (const [profile, cause] of [
+    [oversized, "over_cap"],
+    ["  \n", "empty"],
+    [reordered, "invalid"],
+    [short, "invalid"],
+    [42, "invalid"],
+  ] as const) {
+    const f = await fixture(t);
+    await writeFile(f.profile, "old profile\n");
+    const result = await f.run(plan(`${FACT}\n`, [DUPLICATE], { profile }));
+    assert.equal(result.status, "applied", String(profile).slice(0, 40));
+    assert.equal(result.profile_skipped, cause);
+    assert.equal(await readFile(f.memory, "utf8"), `${FACT}\n`);
+    assert.equal(await readFile(f.profile, "utf8"), "old profile\n");
+    assert.deepEqual(await readdir(f.backups), ["MEMORY-2026-11-26-030000.md"]);
+  }
+});
+
+test("backs up a previous PROFILE.md byte-identical before replacing it", async (t) => {
+  const f = await fixture(t);
+  const previous = "## Contexto de vida\r\n- Antigo é\r\n";
+  await writeFile(f.profile, previous);
+  const result = await f.run(
+    plan(`${FACT}\n`, [DUPLICATE], { profile: PROFILE }),
+  );
+  assert.equal(result.status, "applied");
+  assert.equal("profile_skipped" in result, false);
+  assert.deepEqual((await readdir(f.backups)).sort(), [
+    "MEMORY-2026-11-26-030000.md",
+    "PROFILE-2026-11-26-030000.md",
+  ]);
+  assert.deepEqual(
+    await readFile(join(f.backups, "PROFILE-2026-11-26-030000.md")),
+    Buffer.from(previous),
+  );
+  assert.equal(await readFile(f.profile, "utf8"), PROFILE);
+});
+
+test("drops a profile line carrying a secret and writes the remaining lines", async (t) => {
+  const f = await fixture(t);
+  const leaky = PROFILE.replace(
+    "- Tem dois gatos\n",
+    "- Tem dois gatos\n- senha: hunter22\n",
+  ).replace(
+    "- Sem tabelas\n",
+    "- Sem tabelas\n- api key: sk-abcdefghijklmnop\n",
+  );
+  const result = await f.run(
+    plan(`${FACT}\n`, [DUPLICATE], { profile: leaky }),
+  );
+  assert.equal(result.status, "applied");
+  assert.equal("profile_skipped" in result, false);
+  const written = await readFile(f.profile, "utf8");
+  assert.equal(written, PROFILE);
+  assert.doesNotMatch(written, /hunter22|sk-abcdef/);
+});
+
+test("refreshes PROFILE.md when the memory plan has no delta, without touching MEMORY.md", async (t) => {
+  const original = `${FACT}\n`;
+  const f = await fixture(t, original);
+  const before = await readFile(f.memory);
+  const result = await f.run(plan(original, [], { profile: PROFILE }));
+  assert.equal(await readFile(f.profile, "utf8"), PROFILE);
+  assert.deepEqual(await readFile(f.memory), before);
+  assert.equal(result.status, "applied");
+  assert.equal(result.added, 0);
+  assert.equal(result.removed, 0);
+  assert.equal(result.backupPath, null);
+  assert.equal(result.profile_skipped, undefined);
+  assert.deepEqual(
+    (await readdir(join(f.dir, "memory"))).filter(
+      (name) => name !== "MEMORY.md" && name !== "PROFILE.md",
+    ),
+    [],
+  );
+  // Neither file would change on the next run: no write, no backup.
+  const again = await f.run(plan(original, [], { profile: PROFILE }));
+  assert.equal(again.status, "noop");
+  assert.equal(again.reason, "no_changes");
+  assert.deepEqual(await readFile(f.memory), before);
+  assert.deepEqual((await readdir(join(f.dir, "memory"))).sort(), [
+    "MEMORY.md",
+    "PROFILE.md",
+  ]);
+});
+
+test("checks the unchanged MEMORY.md, not a reordered no-delta replacement, before a profile write", async (t) => {
+  const original = `${FACT}\n- Lives in Lisbon\n`;
+  const f = await fixture(t, original);
+  const result = await f.run(
+    plan(`- Lives in Lisbon\n${FACT}\n`, [], { profile: PROFILE }),
+  );
+  assert.equal(result.status, "applied");
+  assert.equal(result.profile_skipped, undefined);
+  assert.equal(await readFile(f.memory, "utf8"), original);
+  assert.equal(await readFile(f.profile, "utf8"), PROFILE);
+  assert.deepEqual((await readdir(join(f.dir, "memory"))).sort(), [
+    "MEMORY.md",
+    "PROFILE.md",
+  ]);
+});
+
+test("writes no profile-only refresh after a memory or daily edit during the model call", async (t) => {
+  const f = await fixture(t, `${FACT}\n`);
+  const edited = `${FACT}\n- Leaves early on Friday\n`;
+  const memory = await f.run(async () => {
+    await writeFile(f.memory, edited);
+    return plan(`${FACT}\n`, [], { profile: PROFILE });
+  });
+  assert.equal(memory.status, "noop");
+  assert.equal(memory.reason, "stale_snapshot");
+  assert.equal(await readFile(f.memory, "utf8"), edited);
+  const daily = await f.run(async () => {
+    await f.note("2026-11-25.md", "- Met Alice\n");
+    return plan(edited, [], { profile: PROFILE });
+  });
+  assert.equal(daily.status, "noop");
+  assert.equal(daily.reason, "stale_snapshot");
+  assert.equal(await readFile(f.memory, "utf8"), edited);
+  assert.deepEqual((await readdir(join(f.dir, "memory"))).sort(), [
+    "2026-11-25.md",
+    "MEMORY.md",
+  ]);
 });
