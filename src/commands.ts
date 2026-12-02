@@ -390,6 +390,7 @@ export async function commandStatus(
     `Text: ${settings.modelId} · Effort: ${settings.effort}`,
     `Vision: ${featureLabel(functions.vision, chatSeesImages(app) ? "same as chat" : "off")}`,
     `Audio: ${featureLabel(functions.audio, "off")}`,
+    `Memory: ${app.memoryStatusLine()}`,
     "",
     `Runs in this ${where}: ${active.length} · Pending approvals: ${pending}`,
     usage,

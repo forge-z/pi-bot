@@ -129,6 +129,42 @@ interface MemoryInput {
   text: string;
 }
 
+/** Size in the same short shape /status uses elsewhere. */
+function tamanho(bytes: number) {
+  return bytes < 1024
+    ? `${bytes} B`
+    : `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
+}
+
+/**
+ * The `Memory:` line for /status. Pure over the memory directory so a test can
+ * build it without a runtime, a model or a database.
+ */
+export function memoryFilesStatus(files: MemoryFiles) {
+  const parts = ["local"];
+  try {
+    const durable = files.read(MEMORY_FILE, MEMORY_LIMIT).trim();
+    parts.push(
+      durable
+        ? `MEMORY.md ${tamanho(Buffer.byteLength(durable))}`
+        : "MEMORY.md empty",
+    );
+  } catch {
+    parts.push("MEMORY.md unreadable");
+  }
+  try {
+    const profile = files.read(PROFILE_FILE, PROFILE_LIMIT).trim();
+    parts.push(
+      profile
+        ? `profile ${tamanho(Buffer.byteLength(profile))}`
+        : "no profile yet",
+    );
+  } catch {
+    parts.push("profile unreadable");
+  }
+  return parts.join(" · ");
+}
+
 export class Memory {
   private readonly files: MemoryFiles;
   private readonly dailyDate: Intl.DateTimeFormat;
@@ -181,6 +217,11 @@ export class Memory {
       requestId,
       this.now(),
     );
+  }
+
+  /** `Memory:` line for /status: which files drive the prompt and how big. */
+  status() {
+    return memoryFilesStatus(this.files);
   }
 
   show() {
