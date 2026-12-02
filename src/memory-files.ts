@@ -22,10 +22,13 @@ export const MEMORY_FILE = "MEMORY.md";
 export const MEMORY_LIMIT = 8_000;
 export const PROFILE_FILE = "PROFILE.md";
 export const PROFILE_LIMIT = 4_000;
+export const DIGEST_FILE = "DIGEST.md";
 const DAILY_CONTEXT_LIMIT = 2_000;
 const DAILY_TRUNCATED = "[Earlier daily notes truncated]\n";
 const FILE_LIMIT = 64_000;
 const DAILY = /^\d{4}-\d{2}-\d{2}\.md$/;
+const DIGEST_DIRECTORY = "digest";
+const DIGEST_DAILY = /^digest\/\d{4}-\d{2}-\d{2}\.md$/;
 
 export interface MemoryWrite {
   name: string;
@@ -120,14 +123,43 @@ export class MemoryFiles {
   }
 
   private path(name: string) {
-    if (name !== MEMORY_FILE && name !== PROFILE_FILE && !DAILY.test(name))
+    if (
+      name !== MEMORY_FILE &&
+      name !== PROFILE_FILE &&
+      name !== DIGEST_FILE &&
+      !DAILY.test(name) &&
+      !DIGEST_DAILY.test(name)
+    )
       throw new Error("Invalid memory file name");
     return join(this.dir, name);
   }
 
+  /** Checks the directory holding `name`; dated digests live in a real digest/ directory. */
+  private parent(name: string, create: boolean) {
+    if (!this.directory(create)) return false;
+    if (!DIGEST_DAILY.test(name)) return true;
+    const directory = join(this.dir, DIGEST_DIRECTORY);
+    if (create) {
+      try {
+        mkdirSync(directory, { mode: 0o700 });
+        syncDirectory(this.dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    try {
+      if (!lstatSync(directory).isDirectory())
+        throw new Error("Unsafe memory digest directory");
+      return true;
+    } catch (error) {
+      if (missing(error)) return false;
+      throw error;
+    }
+  }
+
   private readFile(name: string, limit = FILE_LIMIT, fromEnd = false) {
     const path = this.path(name);
-    if (!this.directory(false)) return;
+    if (!this.parent(name, false)) return;
     let fd: number;
     try {
       fd = openSync(
@@ -235,7 +267,7 @@ export class MemoryFiles {
     const path = this.path(name);
     const current = this.read(name);
     if (current === after || hash(current) !== before) return false;
-    this.directory(true);
+    this.parent(name, true);
     writeAtomically(path, after);
     return true;
   }
