@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { basename } from "node:path";
 import { Memory } from "./memory.js";
 import {
   memoryConsolidationModel,
   runMemoryConsolidation,
 } from "./memory-consolidate.js";
+import { runMemoryDigest } from "./memory-digest.js";
 import { AdvancedMemory } from "./memory-advanced.js";
 import {
   ExecutorMemory,
@@ -971,10 +973,11 @@ export class Runtime {
           this.models,
           () => memory.curatorModel ?? this.settings.defaults(),
         );
-        this.tasks.scheduleMemoryConsolidation(
+        const timeZone =
           (options.env ?? process.env).TZ?.trim() ||
-            Intl.DateTimeFormat().resolvedOptions().timeZone,
-          async (signal) => {
+          Intl.DateTimeFormat().resolvedOptions().timeZone;
+        this.tasks.scheduleMemoryConsolidation(timeZone, async (signal) => {
+          try {
             const result = await runMemoryConsolidation({
               dir: options.dir,
               store: this.store,
@@ -990,8 +993,12 @@ export class Runtime {
               console.info(
                 `Pi-Agent: memory consolidation ${result.status} (${result.reason}).`,
               );
-          },
-        );
+          } finally {
+            // The digest follows every settled consolidation and never alters its outcome.
+            if (!signal.aborted)
+              await this.nightlyDigest(options.dir, complete, timeZone, signal);
+          }
+        });
       }
     }
     if (options.gateway instanceof McpGateway) {
@@ -2987,6 +2994,73 @@ export class Runtime {
     const conversationId = String(report.task.conversationId);
     if (this.queueTopicNotice(conversationId, `parked:${report.task.id}`, text))
       this.flushTelegramPending?.();
+  }
+
+  /** Writes the nightly digest and delivers it once a day to the last chat a user wrote in. */
+  private async nightlyDigest(
+    dir: string,
+    complete: Parameters<typeof runMemoryDigest>[0]["complete"],
+    timeZone: string,
+    signal: AbortSignal,
+  ) {
+    try {
+      const result = await runMemoryDigest({
+        dir,
+        store: this.store,
+        now: () => this.now(),
+        complete,
+        timeZone,
+        signal,
+      });
+      const text = result.text ?? "";
+      const day = basename(result.path ?? "", ".md");
+      if (
+        result.status !== "written" ||
+        !/^- /m.test(text) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(day)
+      ) {
+        if (!signal.aborted)
+          console.info(`Pi-Agent: memory digest ${result.status}.`);
+        return;
+      }
+      const outcome = this.store.savepoint("memory_digest_delivery", () => {
+        if (
+          this.store.get(
+            "SELECT 1 FROM meta WHERE key='memory_digest_delivered' AND value=?",
+            day,
+          )
+        )
+          return "already delivered today";
+        // Only messages a person sent count; system, task, job and task-steer rows do not.
+        const last = this.store.get<{ conversationId: string }>(
+          `SELECT conversationId FROM requests
+           WHERE source IN ('web','telegram','whatsapp')
+             AND conversationId NOT IN (SELECT conversationId FROM conversation_lifecycle WHERE deletedAt IS NOT NULL)
+             AND conversationId NOT IN (SELECT conversationId FROM conversation_purges)
+           ORDER BY rowid DESC LIMIT 1`,
+        );
+        if (!last) return "written; no active conversation";
+        if (!this.queueTopicNotice(last.conversationId, `digest:${day}`, text))
+          return "written; conversation has no route";
+        this.store.run(
+          "INSERT INTO meta(key,value) VALUES ('memory_digest_delivered',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+          day,
+        );
+        return undefined;
+      });
+      if (outcome) {
+        console.info(`Pi-Agent: memory digest ${outcome}.`);
+        return;
+      }
+      console.info(
+        `Pi-Agent: memory digest delivered (${Buffer.byteLength(text)} bytes).`,
+      );
+      void Promise.resolve(this.flushTelegramPending?.()).catch((error) =>
+        logFailure("Memory digest flush failed", error),
+      );
+    } catch (error) {
+      logFailure("Memory digest failed", error);
+    }
   }
 
   queueTopicNotice(conversationId: string, requestId: string, text: string) {

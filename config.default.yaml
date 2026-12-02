@@ -342,6 +342,7 @@ skills:
 memory:
   enabled: true
   consolidation:
+    # The nightly digest rides this flag and uses the same curator model.
     enabled: false
   # The cheapest configured curator model is gpt-6-luna on the OpenAI provider.
   # curator_model:

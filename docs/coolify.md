@@ -262,6 +262,8 @@ To disable memory, set `memory.enabled: false` in `$DATA_DIR/config.yaml` and re
 
 Internal Markdown memory also supports nightly consolidation. Set `memory.consolidation.enabled: true` in `$DATA_DIR/config.yaml` and restart to schedule it at 03:00 local time (`TZ` or the system timezone). The default is off. The pass uses the curator model when configured, otherwise the bot's default model. It reviews `MEMORY.md` and the seven newest available daily notes, and writes only `MEMORY.md` when the replacement accounts for every removed line and fits within 8,000 UTF-8 bytes. Before a change, it saves the previous bytes to `$DATA_DIR/memory/backups/MEMORY-YYYY-MM-DD-HHMMSS.md` with a UTC timestamp.
 
+The same nightly job then writes a short digest. It runs after consolidation, whether that applied, skipped or failed, with the same flag and model. It writes `memory/DIGEST.md` and `memory/digest/YYYY-MM-DD.md` only when every bullet cites a literal excerpt from `MEMORY.md` or a daily note. It is delivered once per local day to the conversation where a person last wrote (web, Telegram or WhatsApp), through that conversation's Telegram topic or WhatsApp chat. When there is nothing to report, the digest fails verification, or no such conversation or route exists, nothing is sent. The digest only reads memory; it never edits `MEMORY.md`, `PROFILE.md` or the daily notes.
+
 Run the pass on demand against an initialized data directory with `npm run memory:consolidate` in a source checkout or `npm start -- memory:consolidate` in a built install. An explicit console run is available with nightly scheduling off. It prints a JSON result with the status, byte and line counts, backup path, and model usage.
 
 ### WhatsApp
