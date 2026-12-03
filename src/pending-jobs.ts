@@ -487,11 +487,12 @@ export class PendingJobs {
   }
 
   /**
-   * Created on first use: the field is built before Runtime has a store, and the poller
-   * must work on an app whose tasks never opened.
+   * Creates and migrates the table once. Runtime calls it at boot, once its store
+   * is open; the poller also calls it on first use, so it works on an app whose
+   * boot never ran it.
    */
   private ready = false;
-  private ensure() {
+  ensure() {
     if (this.ready) return;
     this.app.store.db.exec(`
       CREATE TABLE IF NOT EXISTS pending_jobs(

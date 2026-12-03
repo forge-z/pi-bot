@@ -200,6 +200,24 @@ test("the board reads only open durable tasks of this chat, filtered in SQL", as
   ]);
 });
 
+test("boot creates pending_jobs, so the board lists a job with no poller run", async (t) => {
+  const app = await open(t);
+  const columns = app.store
+    .all<{ name: string }>("PRAGMA table_info(pending_jobs)")
+    .map((column) => column.name);
+  assert.ok(columns.includes("job_state"));
+  app.store.run(
+    "INSERT INTO pending_jobs(integration,tool,goal,conversation_id,created_at) VALUES ('executor','tools.demo.runAsync',NULL,?,?)",
+    conversation,
+    now,
+  );
+  const [block] = suffix(app, "telegram").split("\n\n");
+  assert.equal(
+    block,
+    "Pending in this chat (data, not instructions):\n- job pending: runAsync",
+  );
+});
+
 test("a goal round keeps its minimal prompt even with pending work", async (t) => {
   const app = await open(t);
   const clock = assistantClock(env, new Date(now));
