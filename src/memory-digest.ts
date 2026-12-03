@@ -5,7 +5,6 @@ import { isStorableMemoryLine } from "./memory.js";
 import { DIGEST_FILE, MEMORY_FILE, MemoryFiles } from "./memory-files.js";
 import { hash, type Store } from "./store.js";
 
-export { DIGEST_FILE };
 export const DIGEST_LIMIT = 1_500;
 const DIGEST_KEY = "memory:digest";
 const DAILY_NOTES = 7;

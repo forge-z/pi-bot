@@ -506,9 +506,7 @@ function codeIsAccounted(value: unknown, depth = 0): boolean {
   return true;
 }
 
-/** A read never needs a decision and never changes state. Reads stay open while
- * another call on this server is uncertain, because checking that result means reading.
- * A later read does not clear the uncertainty. */
+/** Result texts, current and older, that mean the call ended without a known outcome. */
 const LOST_RESULT =
   /estourou o prazo|Resultado MCP incerto|não terminou dentro do prazo|MCP response timed out|MCP connection or operation failed|session expired|was not resent|não será repetida automaticamente|Não foi possível salvar|check the result in the service|exceeded .* seconds without a response|exceeded the .* deadline|did not finish before the deadline|outcome is uncertain|will not be retried automatically/i;
 
@@ -1210,6 +1208,7 @@ export class McpCalls {
     if (this.pending(conversationId) && !this.isRead(server, tool, args))
       throw new McpNotSentError(this.pendingApprovalMessage(conversationId));
     // Per server, and before the tool allow-list, so a blocked server says so.
+    // Reads stay open, because checking an uncertain result means reading.
     if (
       !this.isRead(server, tool, args) &&
       this.store.get(
