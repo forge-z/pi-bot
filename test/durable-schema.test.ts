@@ -28,13 +28,15 @@ async function migrated() {
   };
 }
 
-test("Pi 1.4 migrates durable SQLite to schema 2 and purge accepts a sleeping task", async () => {
+test("Pi 1.8.0 migrates durable SQLite to schema 3 and purge accepts a sleeping task", async () => {
   const fixture = await migrated();
   try {
     const schema = await fixture.database.get<{ version: number }>(
       "SELECT version FROM durable_schema WHERE singleton=1",
     );
-    assert.equal(schema?.version, 2);
+    // Pi 1.4 introduced schema 2 (sleeping tasks); Pi 1.8.0 migrates to schema 3
+    // (task kinds, request IDs and document kinds/keys stored as plain text).
+    assert.equal(schema?.version, 3);
     assert.equal(schema?.version, CURRENT_SQLITE_SCHEMA_VERSION);
     await assertDurablePurgeSafe(fixture.database, IDLE_CONVERSATION);
 
@@ -52,7 +54,7 @@ test("Pi 1.4 migrates durable SQLite to schema 2 and purge accepts a sleeping ta
     );
     await fixture.database.run(
       `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
-       VALUES (2, ?, json_quote(?), 'sleeping', 0, 0, ?)`,
+       VALUES (2, ?, ?, 'sleeping', 0, 0, ?)`,
       SLEEPING_CONVERSATION,
       record.kind,
       JSON.stringify(record),
@@ -67,8 +69,25 @@ test("Pi 1.4 migrates durable SQLite to schema 2 and purge accepts a sleeping ta
       },
     );
 
+    // Schema 3 indexes plain text: a kind still in the old JSON-literal form
+    // disagrees with its record and blocks the purge.
     await fixture.database.run(
-      "UPDATE durable_schema SET version=3 WHERE singleton=1",
+      "UPDATE tasks SET kind=json_quote(kind) WHERE id=2",
+    );
+    await assert.rejects(
+      () => assertDurablePurgeSafe(fixture.database, IDLE_CONVERSATION),
+      (error: unknown) => {
+        assert.ok(error instanceof TrashBlockedError);
+        assert.match(error.message, /Inconsistent history metadata/);
+        return true;
+      },
+    );
+    await fixture.database.run(
+      "UPDATE tasks SET kind=json_extract(kind,'$') WHERE id=2",
+    );
+
+    await fixture.database.run(
+      "UPDATE durable_schema SET version=4 WHERE singleton=1",
     );
     await assert.rejects(
       () => assertDurablePurgeSafe(fixture.database, IDLE_CONVERSATION),

@@ -12,9 +12,12 @@ export class TrashBlockedError extends Error {}
 /**
  * Physical layouts this purge can read. v1 is the original durable schema.
  * v2 rebuilds `tasks` only so a task may be `sleeping`; every column stays the
- * same. A later version is refused until these checks are audited against it.
+ * same. v3 (Pi 1.8.0) keeps every column but stores indexed strings (task
+ * kinds, request IDs, document kinds and keys) as plain text instead of JSON
+ * string literals. A later version is refused until these checks are audited
+ * against it.
  */
-const DURABLE_PURGE_SCHEMA_VERSIONS = new Set([1, 2]);
+const DURABLE_PURGE_SCHEMA_VERSIONS = new Set([1, 2, 3]);
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -218,6 +221,9 @@ export async function assertDurablePurgeSafe(tx: SqliteExecutor, id: number) {
     throw new TrashBlockedError(
       "History version does not match the deletion request.",
     );
+  // How this version encodes an indexed string column (see the version list).
+  const indexed = (value: string) =>
+    (schema?.version ?? 0) >= 3 ? value : `json_quote(${value})`;
   // SQL indexes are denormalized copies of record identities. Never trust them
   // for destructive scope selection when stored JSON disagrees (even at v1).
   const metadata = [
@@ -234,7 +240,7 @@ export async function assertDurablePurgeSafe(tx: SqliteExecutor, id: number) {
     {
       table: "tasks",
       type: "task",
-      invalid: `conversation_id IS NOT json_extract(record,'$.conversationId') OR json_type(record,'$.conversationId') IS NOT 'integer' OR status IS NOT json_extract(record,'$.state.status') OR kind IS NOT json_quote(json_extract(record,'$.kind')) OR abort_requested IS NOT CASE json_extract(record,'$.abortRequested') WHEN 1 THEN 1 WHEN 0 THEN 0 END OR background IS NOT CASE json_extract(record,'$.background') WHEN 1 THEN 1 WHEN 0 THEN 0 END`,
+      invalid: `conversation_id IS NOT json_extract(record,'$.conversationId') OR json_type(record,'$.conversationId') IS NOT 'integer' OR status IS NOT json_extract(record,'$.state.status') OR kind IS NOT ${indexed("json_extract(record,'$.kind')")} OR abort_requested IS NOT CASE json_extract(record,'$.abortRequested') WHEN 1 THEN 1 WHEN 0 THEN 0 END OR background IS NOT CASE json_extract(record,'$.background') WHEN 1 THEN 1 WHEN 0 THEN 0 END`,
     },
     {
       table: "submissions",
@@ -244,7 +250,7 @@ export async function assertDurablePurgeSafe(tx: SqliteExecutor, id: number) {
     {
       table: "documents",
       type: "document",
-      invalid: `scope_kind IS NOT json_extract(record,'$.scope.kind') OR owner_id IS NOT CASE scope_kind WHEN 'session' THEN 0 WHEN 'conversation' THEN json_extract(record,'$.scope.conversationId') WHEN 'task' THEN json_extract(record,'$.scope.taskId') END OR kind IS NOT json_quote(json_extract(record,'$.kind')) OR family IS NOT CASE WHEN json_type(record,'$.key') IS NULL THEN 0 ELSE 1 END OR key_value IS NOT json_quote(COALESCE(json_extract(record,'$.key'),'')) OR created_at IS NOT json_extract(record,'$.createdAt') OR retired_at IS NOT json_extract(record,'$.retiredAt')`,
+      invalid: `scope_kind IS NOT json_extract(record,'$.scope.kind') OR owner_id IS NOT CASE scope_kind WHEN 'session' THEN 0 WHEN 'conversation' THEN json_extract(record,'$.scope.conversationId') WHEN 'task' THEN json_extract(record,'$.scope.taskId') END OR kind IS NOT ${indexed("json_extract(record,'$.kind')")} OR family IS NOT CASE WHEN json_type(record,'$.key') IS NULL THEN 0 ELSE 1 END OR key_value IS NOT ${indexed("COALESCE(json_extract(record,'$.key'),'')")} OR created_at IS NOT json_extract(record,'$.createdAt') OR retired_at IS NOT json_extract(record,'$.retiredAt')`,
     },
   ];
   for (const candidate of metadata) {
