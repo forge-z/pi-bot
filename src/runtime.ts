@@ -1502,17 +1502,21 @@ export class Runtime {
                     output: [{ type: "text" as const, text: held.text }],
                   };
                 }
-                if (
-                  suppressProactive(
-                    `${conversationId}:${run.requestId}:notify:${String(api.callId)}`,
-                    args.text,
-                  )
-                )
+                const quiet = suppressProactive(
+                  app!.store,
+                  conversationId,
+                  `${conversationId}:${run.requestId}:notify:${String(api.callId)}`,
+                  args.text,
+                );
+                if (quiet)
                   return {
                     output: [
                       {
                         type: "text" as const,
-                        text: "NOTHING: nothing was sent.",
+                        text:
+                          quiet === "muted"
+                            ? "Proactivity is off in this conversation: nothing was sent."
+                            : "NOTHING: nothing was sent.",
                       },
                     ],
                   };
@@ -4136,11 +4140,20 @@ export class Runtime {
     const held = this.goalHeld.get(key) ?? [];
     const at = held.findIndex((message) => message.callId === callId);
     // NOTHING is not held: a replay of this call drops its earlier copy too.
-    if (suppressProactive(`${key}:notify:${callId}`, text)) {
+    const quiet = suppressProactive(
+      this.store,
+      conversationId,
+      `${key}:notify:${callId}`,
+      text,
+    );
+    if (quiet) {
       if (at >= 0) held.splice(at, 1);
       return {
         ok: true,
-        text: "NOTHING: nothing was held or sent.",
+        text:
+          quiet === "muted"
+            ? "Proactivity is off in this conversation: nothing was held or sent."
+            : "NOTHING: nothing was held or sent.",
       };
     }
     const entry = { callId, text, ...(replyTo ? { replyTo } : {}) };
@@ -4159,6 +4172,15 @@ export class Runtime {
     requestId: string,
     standard: string,
   ): string | undefined {
+    // With proactivity off the goal still closes; nothing reaches the chat.
+    if (
+      suppressProactive(
+        this.store,
+        conversationId,
+        `${conversationId}:${requestId}:goal_reached`,
+      )
+    )
+      return "Proactivity is off in this conversation: nothing was sent.";
     const held = this.goalHeld.get(`${conversationId}:${requestId}`);
     const messages = held?.length
       ? held

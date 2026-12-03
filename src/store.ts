@@ -83,6 +83,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS conversation_retention(conversationId TEXT PRIMARY KEY,purgeAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_purges(conversationId TEXT PRIMARY KEY,deletedAt INTEGER NOT NULL,claimedAt INTEGER NOT NULL,completedAt INTEGER);
       CREATE TABLE IF NOT EXISTS conversation_titles(conversationId TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS proactive_mute(conversationId TEXT PRIMARY KEY,mutedAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS telegram_initial_revocations(conversationId TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS delivery_conversations(deliveryId TEXT PRIMARY KEY,conversationId TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS telegram_delivery_scopes(deliveryId TEXT PRIMARY KEY,chat TEXT NOT NULL,user TEXT NOT NULL,messageThreadId INTEGER,conversationId TEXT);

@@ -66,6 +66,7 @@ import {
   commandReceipt,
   commandRevoke,
   commandJob,
+  commandProactivity,
   commandGoal,
   freezeGoalCheckAuthority,
   goalCheckAuthorized,
@@ -515,6 +516,7 @@ const CLEAN_HELP = [
   "/status — status, including tokens and cost",
   "/receipt [n] — turn receipt",
   "/job — the latest async job in this topic: state, elapsed time, PR or error, from what the poller stored; it says so when no fresh check has arrived",
+  "/proactivity on|off — let routines, tasks, goals and jobs message this topic, or keep them silent until on",
   "/approvals — reads that are always allowed",
   "/revoke <n> — remove one; that read asks again",
   "/help — help",
@@ -1545,6 +1547,15 @@ export class Telegram {
         reply(resumeReport(cleared, resumed));
       } else if (text === "/job") {
         reply(commandJob(this.app, id, { source: "telegram", ...owner }));
+      } else if (command === "proactivity") {
+        reply(
+          commandProactivity(
+            this.app,
+            id,
+            { source: "telegram", ...owner },
+            text.slice("/proactivity".length),
+          ),
+        );
       } else if (text === "/help" || text === "/start") reply(CLEAN_HELP);
       else if (
         text.startsWith("/") &&

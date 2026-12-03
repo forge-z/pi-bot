@@ -1445,7 +1445,8 @@ export class DurableTasks {
     const versionOrState = reviewing ? task.artifactVersion : task.state;
     const requestId = `durable-task-terminal:${hash(JSON.stringify([task.id, versionOrState]))}`;
     // Nothing is recorded, so no later pass picks the notice up again.
-    if (suppressProactive(requestId, answer)) return false;
+    if (suppressProactive(this.store, task.conversationId, requestId, answer))
+      return false;
     const text = durableTaskTerminalNoticeText(task);
     const notice = this.store.run(
       "INSERT OR IGNORE INTO requests(conversationId,requestId,text,source,status) VALUES (?,?,?,'system','done')",

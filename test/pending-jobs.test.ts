@@ -16,7 +16,11 @@ import {
   PendingJobs,
 } from "../src/pending-jobs.js";
 import { buildReadInput } from "../src/job-manifest.js";
-import { PROACTIVE_SILENCE } from "../src/proactivity.js";
+import {
+  PROACTIVE_SILENCE,
+  proactivityMuted,
+  setProactivityMuted,
+} from "../src/proactivity.js";
 import { isInputInvalid, programPayload } from "../src/executor-result.js";
 import type { Runtime } from "../src/runtime.js";
 
@@ -3494,5 +3498,59 @@ test("an announcement that is exactly NOTHING is not delivered; other text is", 
     f.submissions.map((row) => row.text),
     ["nothing", "NOTHING to report"],
     "only the exact, case-sensitive marker is silence",
+  );
+});
+
+test("/proactivity off closes a finished job as silent without a turn; on lets announcements through again", async (t) => {
+  const runAt = Date.now();
+  const f = await fixture([
+    {
+      run_id: "run-1",
+      status: "COMPLETED",
+      goal: "extrair preços",
+      created_at: new Date(runAt).toISOString(),
+      result: { answer: 42 },
+    },
+  ]);
+  t.after(() => f.close());
+  const logged = t.mock.method(console, "info", () => {});
+  setProactivityMuted(f.store, "7", true);
+  setProactivityMuted(f.store, "7", true);
+  f.restart();
+  assert.equal(proactivityMuted(f.store, "7"), true, "the pause survives");
+  assert.equal(
+    f.jobs.register(SERVER, "run_web_automation", "7", "extrair preços"),
+    true,
+  );
+  await f.jobs.tick();
+  assert.equal(f.submissions.length, 0, "no turn while proactivity is off");
+  const row = f.store.get<{ delivered_at: number | null; outcome: string }>(
+    "SELECT delivered_at,outcome FROM pending_jobs",
+  )!;
+  assert.ok(row.delivered_at, "the row is closed as delivered");
+  assert.equal(row.outcome, "silent");
+  assert.ok(
+    logged.mock.calls.some((call) =>
+      /^Pi-Agent: announcement suppressed by \/proactivity off \(job:\d+:run-1\)$/.test(
+        String(call.arguments[0]),
+      ),
+    ),
+  );
+  await f.jobs.tick();
+  assert.equal(f.submissions.length, 0, "the next tick does not repeat it");
+
+  const announce = (text: string) =>
+    (
+      f.jobs as unknown as {
+        announce(id: string, key: string, text: string): Promise<void>;
+      }
+    ).announce("7", "job:9:state:running", text);
+  await announce("Job 9 is RUNNING");
+  assert.equal(f.submissions.length, 0);
+  setProactivityMuted(f.store, "7", false);
+  await announce("Job 9 is RUNNING");
+  assert.deepEqual(
+    f.submissions.map((row) => row.text),
+    ["Job 9 is RUNNING"],
   );
 });

@@ -1550,7 +1550,7 @@ export class PendingJobs {
 
   private async announce(conversationId: string, key: string, text: string) {
     if (this.app.store.conversationDeleted(conversationId)) return;
-    if (suppressProactive(key, text)) return;
+    if (suppressProactive(this.app.store, conversationId, key, text)) return;
     try {
       await this.app.submit(conversationId, key, text, "job");
     } catch {
@@ -2660,7 +2660,15 @@ export class PendingJobs {
       ? prompt.filter(Boolean).join("\n")
       : prompt;
     // The row closes as delivered, so the next tick does not repeat it.
-    if (suppressProactive(this.dedupeFor(row), text)) return "suppressed";
+    if (
+      suppressProactive(
+        this.app.store,
+        conversationId,
+        this.dedupeFor(row),
+        text,
+      )
+    )
+      return "suppressed";
     this.enterJobTurn(conversationId);
     try {
       await this.app.submit(conversationId, this.dedupeFor(row), text, "job");

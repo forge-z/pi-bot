@@ -35,7 +35,7 @@ import {
   type DurableTask,
 } from "../src/durable-tasks.js";
 import { loadHarnessConfig } from "../src/harness-config.js";
-import { PROACTIVE_SILENCE } from "../src/proactivity.js";
+import { PROACTIVE_SILENCE, setProactivityMuted } from "../src/proactivity.js";
 import { ASSISTANT_POLICY, Runtime } from "../src/runtime.js";
 import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
@@ -4053,6 +4053,32 @@ test("a durable task whose answer is exactly NOTHING settles for review without 
       ),
     );
     await app.tasks.tick();
+    assert.deepEqual(app.store.all("SELECT id FROM deliveries"), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("with /proactivity off a finished durable task queues no notice", async (t) => {
+  const { app } = await executionFixture(t, [
+    fauxAssistantMessage("A real result."),
+  ]);
+  try {
+    const origin = await app.create();
+    bindOrigin(app, origin);
+    t.mock.method(console, "info", () => {});
+    setProactivityMuted(app.store, origin, true);
+    const task = app.durableTasks.create(origin, "Write a durable result");
+    await app.tasks.tick();
+    const get = () => app.durableTasks.get(origin, task.id)!;
+    await waitFor(() => assert.equal(get().state, "ready_for_review"));
+    assert.deepEqual(
+      app.store.all(
+        "SELECT requestId FROM requests WHERE conversationId=? AND requestId LIKE 'durable-task-terminal:%'",
+        origin,
+      ),
+      [],
+    );
     assert.deepEqual(app.store.all("SELECT id FROM deliveries"), []);
   } finally {
     await app.close();

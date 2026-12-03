@@ -1097,3 +1097,83 @@ test("a reply to the owner's own message that is exactly NOTHING is still delive
     await f.close();
   }
 });
+
+// ---- /proactivity ------------------------------------------------------------
+
+test("/proactivity off silences cron and goal messages, shows in /status, and /proactivity on restores them", async () => {
+  const f = await fixture();
+  try {
+    assert.match((await f.send("/status")).join("\n"), /Proactivity: on/);
+    const off = (await f.send("/proactivity off")).join("\n");
+    assert.match(off, /Proactivity: off/);
+    assert.match((await f.send("/proactivity")).join("\n"), /Proactivity: off/);
+    assert.match((await f.send("/status")).join("\n"), /Proactivity: off/);
+    assert.match(
+      (await f.send("/proactivity later")).join("\n"),
+      /Usage: \/proactivity on\|off/,
+    );
+
+    const task = await f.app.tasks.create({
+      title: "Aviso cron",
+      prompt: "Avise se algo mudou",
+      kind: "cron",
+      schedule: "0 9 * * *",
+      timezone: "UTC",
+      conversationId: f.topic,
+      delivery: "web_telegram",
+    });
+    const taskMessages = () =>
+      f.app.store.all<{ text: string }>(
+        `SELECT d.text FROM deliveries d
+         JOIN task_runs r ON substr(d.id,1,length(r.conversationId||':'||r.requestId||':notify'))=r.conversationId||':'||r.requestId||':notify'
+         WHERE r.taskId=? ORDER BY d.rowid`,
+        task.id,
+      );
+    f.forceDue(task.id);
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: "Mudou: novo arquivo." })),
+      quiet("ok"),
+    ]);
+    await f.round();
+    assert.equal(taskMessages().length, 0, "a cron run stays silent");
+    f.app.store.run("UPDATE tasks SET enabled=0 WHERE id=?", task.id);
+
+    await f.send(`/goal ${OBJECTIVE} a cada 2 horas`);
+    const evidence = "relatorio-novembro.pdf no Drive às 10:02";
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: `Achei: ${evidence}` })),
+      toolUse(fauxToolCall("goal_reached", { evidence })),
+      quiet("feito"),
+    ]);
+    await f.round();
+    assert.equal(f.goalMessages().length, 0, "the goal closes in silence");
+    assert.equal(f.generic()[0]!.goalState, "met");
+
+    // The owner's own message is still answered while proactivity is off.
+    f.respond([quiet("Resposta ao dono.")]);
+    await f.send("Oi?");
+    await f.settle();
+    assert.ok(
+      f.app.store
+        .all<{ text: string }>("SELECT text FROM deliveries")
+        .some((row) => row.text.includes("Resposta ao dono.")),
+    );
+
+    assert.match(
+      (await f.send("/proactivity on")).join("\n"),
+      /Proactivity: on/,
+    );
+    f.app.store.run("UPDATE tasks SET enabled=1 WHERE id=?", task.id);
+    f.forceDue(task.id);
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: "Mudou de novo." })),
+      quiet("ok"),
+    ]);
+    await f.round();
+    const texts = taskMessages().map((row) => row.text);
+    assert.equal(texts.length, 1, "on: the cron speaks again");
+    assert.match(texts[0]!, /^Mudou de novo\./);
+  } finally {
+    await f.close();
+  }
+});
