@@ -388,8 +388,11 @@ export async function runMemoryConsolidation(
     const memoryAfter = delta ? plan.replacement : durable;
 
     // Runs only after the MEMORY.md step; any failure leaves PROFILE.md as it was.
+    // `checked`: the caller has just compared MEMORY.md and the daily notes with
+    // the snapshot in this savepoint and written neither, so they are not read again.
     const writeProfile = (
       text: string,
+      checked: boolean,
     ):
       | "stale_snapshot"
       | "backup_failed"
@@ -407,9 +410,10 @@ export async function runMemoryConsolidation(
       }
       try {
         if (
-          files.read(MEMORY_FILE) !== memoryAfter ||
-          JSON.stringify(files.recentDailyNotes(DAILY_NOTES)) !==
-            JSON.stringify(daily) ||
+          (!checked &&
+            (files.read(MEMORY_FILE) !== memoryAfter ||
+              JSON.stringify(files.recentDailyNotes(DAILY_NOTES)) !==
+                JSON.stringify(daily))) ||
           !files.apply({
             name: PROFILE_FILE,
             before: hash(previous),
@@ -451,7 +455,7 @@ export async function runMemoryConsolidation(
       }
       if (refresh !== undefined && !delta) {
         // Only the profile can change here; nothing applied means a noop.
-        const skipped = writeProfile(refresh);
+        const skipped = writeProfile(refresh, true);
         if (skipped === "unchanged") return result;
         if (skipped) return noop(skipped);
         result.status = "applied";
@@ -481,7 +485,7 @@ export async function runMemoryConsolidation(
       result.added = changes.added;
       if (profile) {
         const skipped =
-          "skip" in profile ? profile.skip : writeProfile(profile.text);
+          "skip" in profile ? profile.skip : writeProfile(profile.text, false);
         if (!skipped) result.profile_written = true;
         else if (skipped !== "unchanged") result.profile_skipped = skipped;
       }
