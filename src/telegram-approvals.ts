@@ -928,7 +928,7 @@ export function formatUncertainNotice(
 ) {
   const server = plainLabel(value.server, "MCP");
   const tool = plainLabel(value.tool, "call");
-  let text = `Could not verify whether the call to ${server} (${tool}) completed. Check the service and record the result below.`;
+  let text = `Could not verify whether the call to ${server} (${tool}) completed. Check the service and record the result below. Or send /resume to dismiss it; the call may already have run.`;
   const hint = clipHint(uncertainHint(value.input));
   if (hint) text += `\nAbout: ${hint}`;
   return redact ? redact(text) : text;

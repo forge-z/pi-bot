@@ -658,7 +658,7 @@ test("uncertain notice is two plain pt-BR lines and leaves the parameters out", 
   });
   assert.equal(
     notice,
-    "Could not verify whether the call to executor (execute) completed. Check the service and record the result below.\nAbout: enviar o resumo",
+    "Could not verify whether the call to executor (execute) completed. Check the service and record the result below. Or send /resume to dismiss it; the call may already have run.\nAbout: enviar o resumo",
   );
   assert.equal(notice.split("\n").length, 2);
   assert.doesNotMatch(

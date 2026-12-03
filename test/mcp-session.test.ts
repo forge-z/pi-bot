@@ -1568,6 +1568,17 @@ test("an uncertain result blocks actions but never reads", async () => {
       calls.execute("conversation", 2, "mock", "execute", {}),
       /(?:MCP outcome is uncertain|uncertain MCP outcome)/i,
     );
+    // The refusal names both ways out, so the model can tell the owner.
+    await assert.rejects(
+      calls.execute("conversation", 97, "mock", "execute", {}),
+      (error: Error) => {
+        assert.match(error.message, /send \/resume in this conversation/);
+        assert.match(error.message, /may already have run/);
+        assert.match(error.message, /Record verification/);
+        assert.match(error.message, /Do not retry the earlier call/);
+        return true;
+      },
+    );
     // A name-based read stays open. It does not clear the uncertain write.
     const sandboxRead = await calls
       .execute("conversation", 31, "mock", "execute", {

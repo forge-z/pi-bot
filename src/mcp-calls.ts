@@ -1239,7 +1239,7 @@ export class McpCalls {
       )
     )
       throw new McpNotSentError(
-        "Verify and record the uncertain MCP outcome before making another call to this server",
+        `An earlier write to ${server} has an uncertain MCP outcome, so this call was not sent. Do not retry the earlier call; read-only calls to ${server} still work if you need to check the service. To unblock writes, ask the owner to either send /resume in this conversation (it dismisses the pending outcome; the earlier call may already have run), or, on Telegram, open the "Could not verify" card and press Record verification to record the outcome they checked.`,
       );
     if (
       !this.isRead(server, tool, args) &&

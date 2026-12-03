@@ -320,7 +320,7 @@ test("validation rejection and a returned write error both fail closed; only a l
       calls.execute("c", 7, "executor", "execute", {
         code: "await tools.call({})",
       }),
-      /to this server/,
+      /An earlier write to executor has an uncertain MCP outcome/,
     );
     assert.equal(calls.clearUncertain("c"), 1);
     await calls.execute("c", 8, "executor", "execute", {
