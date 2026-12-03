@@ -14,10 +14,9 @@ import {
   matchDelegatedTools,
   normalizeToolPath,
   PendingJobs,
-  programPayload,
 } from "../src/pending-jobs.js";
 import { buildReadInput } from "../src/job-manifest.js";
-import { isInputInvalid } from "../src/executor-result.js";
+import { isInputInvalid, programPayload } from "../src/executor-result.js";
 import type { Runtime } from "../src/runtime.js";
 
 const TOOL = "tinyfish_mcp.user.exampleTinyfishMcp.run_web_automation";

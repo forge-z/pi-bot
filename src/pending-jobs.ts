@@ -9,8 +9,6 @@ import {
   programPayload,
   statusWord,
 } from "./executor-result.js";
-
-export { programPayload };
 import { ensureDiscovered, sandboxCall } from "./discover.js";
 import { wrapUntrustedToolResult } from "./untrusted.js";
 import { redactSecretPatterns } from "./config.js";

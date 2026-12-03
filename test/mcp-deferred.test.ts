@@ -17,6 +17,7 @@ import type { Registry } from "@earendil-works/pi-durable";
 import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
 import { readConfig } from "../src/config.js";
 import {
+  MCP_DEFER_ABOVE_BYTES,
   McpGateway,
   mcpToolName,
   projectDeferredCatalog,
@@ -254,7 +255,7 @@ test("mcp usage keeps the direct hint and adds tool_search only for deferred too
   assert.match(mixed!, /tool_search/);
 });
 
-test("default Executor registration stays direct and does not install tool_search", async () => {
+test("a small Executor catalog without mode stays direct and does not install tool_search", async () => {
   const gateway = new McpGateway([
     {
       name: "executor",
@@ -307,6 +308,61 @@ test("default Executor registration stays direct and does not install tool_searc
       agent.tools.some((tool) => tool.name === TOOL_SEARCH_TOOL_NAME),
       false,
     );
+  } finally {
+    await app.close();
+    await gateway.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a large Executor catalog without mode is deferred and installs tool_search", async () => {
+  const gateway = new McpGateway([
+    {
+      name: "executor",
+      url: "http://127.0.0.1:1/mcp",
+    },
+  ]);
+  const names = ["search", "describe", "call", "execute", "resume", "skills"];
+  // Hideable schemas above MCP_DEFER_ABOVE_BYTES, with no mode in the config.
+  const description = "x".repeat(
+    Math.ceil(MCP_DEFER_ABOVE_BYTES / names.length),
+  );
+  gateway.catalog = async () => [
+    {
+      server: "executor",
+      mode: "direct" as const,
+      tools: names.map((name) => ({
+        name,
+        description,
+        inputSchema: { type: "object" },
+        operation: "direct" as const,
+      })),
+    },
+  ];
+  const dir = await mkdtemp(join(tmpdir(), "pi-mcp-deferred-large-"));
+  const models = createModels();
+  models.setProvider(fauxProvider().provider);
+  const app = await Runtime.open({ dir, models, gateway });
+  try {
+    const [row] = app.mcpStatus;
+    assert.equal(row?.mode, "deferred");
+    assert.ok(row?.tools.every((tool) => tool.deferred === true));
+    assert.notEqual(
+      registryOf(app).snapshot().extension("tool-search"),
+      undefined,
+    );
+    assert.equal(
+      await sectionText(app, "mcp-direct", "mcp-usage"),
+      MCP_DEFERRED_USAGE,
+    );
+    const id = await app.create();
+    const agent = await (await app.conversation(id)).agent(context);
+    assert.equal(
+      agent.tools.some((tool) => tool.name.startsWith("mcp_executor_")),
+      false,
+    );
+    assert.equal(agent.deferred.length, names.length);
+    assert.ok(agent.tools.some((tool) => tool.name === TOOL_SEARCH_TOOL_NAME));
   } finally {
     await app.close();
     await gateway.close();

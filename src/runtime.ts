@@ -153,7 +153,9 @@ import {
   durableTaskRestartNoticeText,
   durableTaskShowText,
   durableTaskSteeredText,
+  LIST_GOAL_MAX,
   resolveDurableTaskModel,
+  shortId,
 } from "./durable-tasks.js";
 import {
   isBlankMessage,
@@ -205,9 +207,8 @@ interface RequestTelegramRoute extends TelegramRoute {
 const SCHEDULED_DELIVERY =
   "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it.";
 const DURABLE_TASK_RESTART_NOTICE = "durable-task-restart:";
-/** Item lines of the per-turn pending board, and the width of each title. */
+/** Item lines of the per-turn pending board; each title is cut at LIST_GOAL_MAX. */
 const PENDING_BOARD_ITEMS = 8;
-const PENDING_BOARD_TITLE_MAX = 60;
 /**
  * The contract of a free-objective goal round, after the delivery note. The
  * code enforces it: notify is held until goal_reached and dropped otherwise.
@@ -2963,16 +2964,15 @@ export class Runtime {
     // Code points, so a cut never splits a UTF-8 sequence.
     const title = (text: string | null | undefined) =>
       Array.from((text ?? "").replace(/\s+/g, " ").trim())
-        .slice(0, PENDING_BOARD_TITLE_MAX)
+        .slice(0, LIST_GOAL_MAX)
         .join("")
         .trimEnd();
-    const short = (id: unknown) => String(id).slice(0, 8);
     const durable = this.durableTasks.list(conversationId);
     const lines = (["running", "ready_for_review"] as const).flatMap((state) =>
       durable
         .filter((task) => task.state === state)
         .map(
-          (task) => `- task ${short(task.id)} ${state}: ${title(task.goal)}`,
+          (task) => `- task ${shortId(task.id)} ${state}: ${title(task.goal)}`,
         ),
     );
     for (const goal of this.store.all<{
@@ -2995,7 +2995,7 @@ export class Runtime {
         : (goal.goalState ?? "pending");
       if (state === "pending")
         lines.push(
-          `- goal ${short(goal.id)} pending: ${title(goal.prTaskId ? goal.title : goal.prompt)}`,
+          `- goal ${shortId(goal.id)} pending: ${title(goal.prTaskId ? goal.title : goal.prompt)}`,
         );
     }
     // The poller creates pending_jobs on first use; no table means no job.

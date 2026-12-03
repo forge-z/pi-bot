@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { redactSecretPatterns } from "./config.js";
 import {
   DIGEST_FILE,
+  FILE_LIMIT,
   MEMORY_FILE,
   MEMORY_LIMIT,
   MemoryFiles,
@@ -114,7 +115,7 @@ function memoryEdits(
     if (before !== after) writes.push({ name, before: hash(before), after });
   }
   change(MEMORY_FILE, durable, durableLines, changes.durable, MEMORY_LIMIT);
-  change(day, daily, dailyLines, changes.daily, 64_000);
+  change(day, daily, dailyLines, changes.daily, FILE_LIMIT);
   return writes;
 }
 

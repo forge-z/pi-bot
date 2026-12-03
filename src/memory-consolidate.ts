@@ -10,9 +10,11 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { isStorableMemoryLine } from "./memory.js";
 import {
+  DAILY_NOTES,
   MEMORY_FILE,
   MEMORY_LIMIT,
   MemoryFiles,
+  MODEL_TIMEOUT,
   PROFILE_FILE,
   PROFILE_LIMIT,
 } from "./memory-files.js";
@@ -20,8 +22,6 @@ import { hash, type Store } from "./store.js";
 
 const LOCK_KEY = "memory:consolidation:lock";
 const LOCK_TTL = 30 * 60_000;
-const MODEL_TIMEOUT = 120_000;
-const DAILY_NOTES = 7;
 const TOOL_NAME = "consolidate_memory";
 const parameters = Type.Object(
   {
