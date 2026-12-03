@@ -33,6 +33,11 @@ export const DAILY_NOTES = 7;
 export const MODEL_TIMEOUT = 120_000;
 const DIGEST_DIRECTORY = "digest";
 const DIGEST_DAILY = /^digest\/\d{4}-\d{2}-\d{2}\.md$/;
+/**
+ * A file timestamp is only as fine as the filesystem clock tick. A stamp this
+ * close to now may still be shared by a same-size rewrite in the same tick.
+ */
+const SETTLE_MS = 2_000;
 
 export interface MemoryWrite {
   name: string;
@@ -204,6 +209,36 @@ export class MemoryFiles {
     } finally {
       closeSync(fd);
     }
+  }
+
+  /**
+   * Where `names` stand on disk, from lstat: the directory's inode and type, and
+   * each file's inode, type, links, size, mtime and ctime (or absence). read()
+   * depends on nothing else, so an equal key means it returns the same text.
+   * `settled` is false while a stamp is within SETTLE_MS of now: a same-size
+   * rewrite in the same clock tick would keep the key, so it must not be reused.
+   * Throws when lstat fails for another reason than a missing file.
+   */
+  signature(names: readonly string[]) {
+    const settledBefore = BigInt(Date.now() - SETTLE_MS) * 1_000_000n;
+    let settled = true;
+    const stamp = (path: string, times: boolean) => {
+      let stat;
+      try {
+        stat = lstatSync(path, { bigint: true });
+      } catch (error) {
+        if (missing(error)) return "-";
+        throw error;
+      }
+      if (!times) return `${stat.ino}:${stat.mode}`;
+      // A later write moves both; one old stamp is enough to see it.
+      const older = stat.mtimeNs < stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs;
+      if (older > settledBefore) settled = false;
+      return `${stat.ino}:${stat.mode}:${stat.nlink}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    };
+    const parts = [stamp(this.dir, false)];
+    for (const name of names) parts.push(name, stamp(this.path(name), true));
+    return { key: parts.join("|"), settled };
   }
 
   read(name: string, limit = FILE_LIMIT, fromEnd = false) {
