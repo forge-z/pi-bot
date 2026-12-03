@@ -200,7 +200,7 @@ interface RequestTelegramRoute extends TelegramRoute {
  * their final answer. This is the only instruction that tells them how to speak.
  */
 const SCHEDULED_DELIVERY =
-  "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it.";
+  "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it. If nothing is worth interrupting the user for, reply exactly NOTHING and nothing is delivered.";
 const DURABLE_TASK_RESTART_NOTICE = "durable-task-restart:";
 /** Item lines of the per-turn pending board; each title is cut at LIST_GOAL_MAX. */
 const PENDING_BOARD_ITEMS = 8;
