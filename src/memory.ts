@@ -3,6 +3,7 @@ import { defineTool } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { redactSecretPatterns } from "./config.js";
 import {
+  DIGEST_FILE,
   MEMORY_FILE,
   MEMORY_LIMIT,
   MemoryFiles,
@@ -240,7 +241,8 @@ export class Memory {
       const count = this.store.savepoint("forget_memory", () => {
         // Cancel an older curator snapshot and hold the writer through the file edits.
         this.store.run("DELETE FROM memory_curator");
-        return this.files.forget(text);
+        // The current DIGEST.md is filtered too; dated digest notes stay as history.
+        return this.files.forget(text, [DIGEST_FILE]);
       });
       return count
         ? `Removed ${count} matching memory line(s).`
