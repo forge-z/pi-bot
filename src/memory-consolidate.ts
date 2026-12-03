@@ -98,6 +98,8 @@ export interface MemoryConsolidationResult {
   added: number;
   backupPath: string | null;
   usage: Usage | null;
+  /** Set only on an applied run that wrote PROFILE.md. */
+  profile_written?: true;
   /** Set only on an applied run whose proposed profile left PROFILE.md untouched. */
   profile_skipped?:
     | "empty"
@@ -453,6 +455,7 @@ export async function runMemoryConsolidation(
         if (skipped === "unchanged") return result;
         if (skipped) return noop(skipped);
         result.status = "applied";
+        result.profile_written = true;
         delete result.reason;
         return result;
       }
@@ -479,8 +482,8 @@ export async function runMemoryConsolidation(
       if (profile) {
         const skipped =
           "skip" in profile ? profile.skip : writeProfile(profile.text);
-        if (skipped && skipped !== "unchanged")
-          result.profile_skipped = skipped;
+        if (!skipped) result.profile_written = true;
+        else if (skipped !== "unchanged") result.profile_skipped = skipped;
       }
       return result;
     });

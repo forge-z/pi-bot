@@ -302,11 +302,24 @@ export class MemoryFiles {
     return results;
   }
 
-  forget(text: string) {
+  /**
+   * Removes every non-heading line containing `text` from MEMORY.md, PROFILE.md,
+   * any `extra` files and the daily notes. Dated digest notes
+   * (digest/YYYY-MM-DD.md) are never scanned: they stay as history.
+   */
+  forget(text: string, extra: readonly string[] = []) {
+    if (extra.some((name) => DIGEST_DAILY.test(name)))
+      throw new Error("Dated digest notes are kept as history");
     const query = memoryKey(text);
     if (!query || query.startsWith("#")) return 0;
     let removed = 0;
-    for (const name of [MEMORY_FILE, ...this.dailyNames()]) {
+    const names = new Set([
+      MEMORY_FILE,
+      PROFILE_FILE,
+      ...extra,
+      ...this.dailyNames(),
+    ]);
+    for (const name of names) {
       const before = this.read(name);
       let matches = 0;
       const after = before
