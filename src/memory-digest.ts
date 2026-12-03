@@ -2,17 +2,21 @@ import { addAbortListener } from "node:events";
 import { join } from "node:path";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import { isStorableMemoryLine } from "./memory.js";
-import { DIGEST_FILE, MEMORY_FILE, MemoryFiles } from "./memory-files.js";
+import {
+  DAILY,
+  DAILY_NOTES,
+  DIGEST_FILE,
+  MEMORY_FILE,
+  MemoryFiles,
+  MODEL_TIMEOUT,
+} from "./memory-files.js";
 import { hash, type Store } from "./store.js";
 
 export const DIGEST_LIMIT = 1_500;
 const DIGEST_KEY = "memory:digest";
-const DAILY_NOTES = 7;
-const MODEL_TIMEOUT = 120_000;
 const MAX_BULLETS = 3;
 const MIN_EXCERPT = 8;
 const SECTIONS = ["Mudou hoje", "Atenção"];
-const DAILY = /^\d{4}-\d{2}-\d{2}\.md$/;
 // The citation is the last ` [file: excerpt]` on the line; the body may not be empty.
 const BULLET = /^- (.*\S) \[([^[\]\s:]+): (.+)\]$/u;
 
@@ -54,7 +58,7 @@ Mudou hoje
 - <one line about what changed in the newest dated note> [<file>: <literal excerpt>]
 Atenção
 - <one line about something that needs the user's attention, such as a deadline, a pending item or a contradiction> [<file>: <literal excerpt>]
-Each section is optional and has at most 3 bullets. Every bullet is one line starting with "- " and must end with a citation of the exact file name and a literal excerpt copied character for character from that file, at least 8 characters long, inside [<file>: <excerpt>]. Cite only these files: ${names}. Keep the whole report under ${DIGEST_LIMIT} UTF-8 bytes and never include credentials, secrets or tokens.
+Each section is optional and has at most ${MAX_BULLETS} bullets. Every bullet is one line starting with "- " and must end with a citation of the exact file name and a literal excerpt copied character for character from that file, at least ${MIN_EXCERPT} characters long, inside [<file>: <excerpt>]. Cite only these files: ${names}. Keep the whole report under ${DIGEST_LIMIT} UTF-8 bytes and never include credentials, secrets or tokens.
 When there is nothing worth reporting, answer with the single word nada.
 The dated files are ordered newest first.
 Files (JSON):
