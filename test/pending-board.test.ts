@@ -15,7 +15,7 @@ const env = { TZ: "UTC" };
 const conversation = "board-chat";
 const now = Date.parse("2026-12-02T12:00:00Z");
 const SCHEDULED =
-  "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it.";
+  "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it. If nothing is worth interrupting the user for, reply exactly NOTHING and nothing is delivered.";
 
 async function open(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "pi-pending-board-"));

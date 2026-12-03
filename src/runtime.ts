@@ -188,6 +188,7 @@ import {
   PROGRESS_RULE,
   type ProgressBudget,
 } from "./progress-note.js";
+import { suppressProactive } from "./proactivity.js";
 
 interface RequestTelegramRoute extends TelegramRoute {
   requestId: string;
@@ -199,7 +200,7 @@ interface RequestTelegramRoute extends TelegramRoute {
  * their final answer. This is the only instruction that tells them how to speak.
  */
 const SCHEDULED_DELIVERY =
-  "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it.";
+  "The final text from this run is not delivered. Call notify to message the user. If there is nothing to report, do not call it. If nothing is worth interrupting the user for, reply exactly NOTHING and nothing is delivered.";
 const DURABLE_TASK_RESTART_NOTICE = "durable-task-restart:";
 /** Item lines of the per-turn pending board; each title is cut at LIST_GOAL_MAX. */
 const PENDING_BOARD_ITEMS = 8;
@@ -1501,6 +1502,24 @@ export class Runtime {
                     output: [{ type: "text" as const, text: held.text }],
                   };
                 }
+                const quiet = suppressProactive(
+                  app!.store,
+                  conversationId,
+                  `${conversationId}:${run.requestId}:notify:${String(api.callId)}`,
+                  args.text,
+                );
+                if (quiet)
+                  return {
+                    output: [
+                      {
+                        type: "text" as const,
+                        text:
+                          quiet === "muted"
+                            ? "Proactivity is off in this conversation: nothing was sent."
+                            : "NOTHING: nothing was sent.",
+                      },
+                    ],
+                  };
                 const error = queueNotify(
                   app!.store,
                   conversationId,
@@ -4119,8 +4138,25 @@ export class Runtime {
       };
     const key = `${conversationId}:${requestId}`;
     const held = this.goalHeld.get(key) ?? [];
-    const entry = { callId, text, ...(replyTo ? { replyTo } : {}) };
     const at = held.findIndex((message) => message.callId === callId);
+    // NOTHING is not held: a replay of this call drops its earlier copy too.
+    const quiet = suppressProactive(
+      this.store,
+      conversationId,
+      `${key}:notify:${callId}`,
+      text,
+    );
+    if (quiet) {
+      if (at >= 0) held.splice(at, 1);
+      return {
+        ok: true,
+        text:
+          quiet === "muted"
+            ? "Proactivity is off in this conversation: nothing was held or sent."
+            : "NOTHING: nothing was held or sent.",
+      };
+    }
+    const entry = { callId, text, ...(replyTo ? { replyTo } : {}) };
     if (at >= 0) held[at] = entry;
     else held.push(entry);
     this.goalHeld.set(key, held);
@@ -4136,6 +4172,15 @@ export class Runtime {
     requestId: string,
     standard: string,
   ): string | undefined {
+    // With proactivity off the goal still closes; nothing reaches the chat.
+    if (
+      suppressProactive(
+        this.store,
+        conversationId,
+        `${conversationId}:${requestId}:goal_reached`,
+      )
+    )
+      return "Proactivity is off in this conversation: nothing was sent.";
     const held = this.goalHeld.get(`${conversationId}:${requestId}`);
     const messages = held?.length
       ? held

@@ -7,6 +7,11 @@ import {
   RememberedApprovals,
   revokeRememberedApproval,
 } from "./remembered-approvals.js";
+import {
+  proactivityLine,
+  proactivityMuted,
+  setProactivityMuted,
+} from "./proactivity.js";
 import type { Runtime } from "./runtime.js";
 import {
   GOAL_HELP,
@@ -70,6 +75,25 @@ export function commandJob(
 ) {
   app.commands.authorize(conversationId, access);
   return app.pendingJobs.jobLine(conversationId);
+}
+
+/**
+ * `/proactivity [on|off]`: pause or resume what routines, tasks, goals and jobs
+ * send to this conversation. Without an argument it only shows the state.
+ */
+export function commandProactivity(
+  app: Runtime,
+  conversationId: string,
+  access: CommandAccess,
+  argument: string,
+) {
+  app.commands.authorize(conversationId, access);
+  const choice = argument.trim().toLowerCase();
+  if (choice === "on" || choice === "off")
+    setProactivityMuted(app.store, conversationId, choice === "off");
+  else if (choice)
+    return `Usage: /proactivity on|off\n${proactivityLine(app.store, conversationId)}`;
+  return proactivityLine(app.store, conversationId);
 }
 
 export interface GoalCheckAuthority {
@@ -402,6 +426,7 @@ export async function commandStatus(
     formatMcpStatus(mcp.servers),
     "",
     app.pendingJobs.healthLine(),
+    `Proactivity: ${proactivityMuted(app.store, id) ? "off" : "on"}`,
     "",
     `Version: ${info.version ?? "dev"} (${info.commit ?? "no SHA"})`,
   ].join("\n");

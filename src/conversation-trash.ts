@@ -463,6 +463,7 @@ export function removeAppHistory(store: Store, id: string, now: number) {
       "telegram_topic_selection",
       "tasks",
       "conversation_titles",
+      "proactive_mute",
       "conversation_archive_versions",
       "conversation_retention",
       "conversation_lifecycle",

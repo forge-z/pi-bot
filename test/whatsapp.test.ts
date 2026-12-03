@@ -3575,6 +3575,39 @@ test("a WhatsApp slash command replies and does not start a turn", async () => {
   }
 });
 
+test("WhatsApp /proactivity off and on persist per chat and show in /status", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-proactivity-"));
+  const app = await Runtime.open({
+    dir,
+    mode: "demo",
+    gateway: { catalog: async () => [] },
+  });
+  const chat = "15550003333@s.whatsapp.net";
+  try {
+    for (const [index, text] of [
+      "/proactivity off",
+      "/status",
+      "/proactivity on",
+      "/proactivity",
+    ].entries())
+      await acceptWhatsAppMessage(app, whatsappText(chat, `p${index}`, text));
+    const texts = app.store
+      .all<Delivery>(
+        "SELECT * FROM deliveries WHERE channel='whatsapp' ORDER BY rowid",
+      )
+      .map((row) => row.text);
+    assert.match(texts[0] ?? "", /^Proactivity: off\./);
+    assert.match(texts[1] ?? "", /^Proactivity: off$/m);
+    assert.match(texts[2] ?? "", /^Proactivity: on\./);
+    assert.match(texts[3] ?? "", /^Proactivity: on\./);
+    assert.deepEqual(app.store.all("SELECT * FROM proactive_mute"), []);
+    assert.equal(app.store.all("SELECT requestId FROM requests").length, 0);
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("WhatsApp /new keeps the previous conversation and binds the chat to the new one", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-wa-new-"));
   const app = await Runtime.open({

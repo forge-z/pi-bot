@@ -17,6 +17,7 @@ import {
   commandReceipt,
   commandRevoke,
   commandJob,
+  commandProactivity,
   resumeReport,
   type CommandAccess,
 } from "./commands.js";
@@ -31,6 +32,7 @@ const HELP = [
   "/status — status, tokens and cost",
   "/receipt [n] — turn receipt",
   "/job — the latest async job in this chat: state, elapsed, PR or error, from what the poller stored; it says so when no fresh check has arrived",
+  "/proactivity on|off — let routines, tasks, goals and jobs message this chat, or keep them silent until on",
   "/approvals — reads that are always allowed",
   "/revoke <n> — remove one; that read asks again",
   "/queue <message> — with a turn running, the message waits and is answered in its own turn; otherwise it is sent as a normal message",
@@ -273,7 +275,8 @@ async function runCommand(
     name === "thinking" ||
     name === "forget" ||
     name === "receipt" ||
-    name === "revoke";
+    name === "revoke" ||
+    name === "proactivity";
   if (name && args && !takesArgs) {
     reply(app, message, conversationId, `Unknown command.\n${HELP}`);
     return;
@@ -306,6 +309,15 @@ async function runCommand(
       message,
       conversationId,
       commandJob(app, conversationId, access),
+    );
+    return;
+  }
+  if (name === "proactivity") {
+    reply(
+      app,
+      message,
+      conversationId,
+      commandProactivity(app, conversationId, access, args),
     );
     return;
   }
