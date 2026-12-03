@@ -990,7 +990,8 @@ function uncertainCallMenu(
     originThreadId,
     conversationId: call.conversationId,
     callId: call.id,
-    callHash: hash(JSON.stringify(call)),
+    // dispatchedAt is left out so buttons issued before that column still match.
+    callHash: hash(JSON.stringify({ ...call, dispatchedAt: undefined })),
     authorizationVersion: app.store.authorizationVersion(
       owner,
       call.conversationId,
@@ -1545,7 +1546,8 @@ export async function verifyMcp(
   if (
     !call ||
     call.state !== "uncertain" ||
-    hash(JSON.stringify(call)) !== data.callHash ||
+    hash(JSON.stringify({ ...call, dispatchedAt: undefined })) !==
+      data.callHash ||
     data.authorizationVersion !==
       app.store.authorizationVersion(data.owner, data.conversationId)
   )

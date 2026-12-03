@@ -1151,6 +1151,82 @@ test("an initial initialize 404 creates no uncertain call or reconciliation requ
   }
 });
 
+test("onDispatch runs once, right before tools/call leaves, and never for an unsent call", async () => {
+  const mock = await fixture();
+  const mcp = gateway(mock.url);
+  try {
+    const sentAtDispatch: number[] = [];
+    const toolCalls = () =>
+      mock.requests.filter((request) => request.method === "tools/call").length;
+    await mcp.callDirect(
+      "mock",
+      "execute",
+      {},
+      { onDispatch: () => sentAtDispatch.push(toolCalls()) },
+    );
+    assert.deepEqual(sentAtDispatch, [0]);
+    assert.equal(toolCalls(), 1);
+
+    const controller = new AbortController();
+    controller.abort();
+    let cancelled = 0;
+    await assert.rejects(
+      mcp.callDirect(
+        "mock",
+        "execute",
+        {},
+        { signal: controller.signal, onDispatch: () => cancelled++ },
+      ),
+      McpNotSentError,
+    );
+    assert.equal(cancelled, 0);
+
+    // A dispatch that cannot be recorded is not sent.
+    await assert.rejects(
+      mcp.callDirect(
+        "mock",
+        "execute",
+        {},
+        {
+          onDispatch: () => {
+            throw new Error("disk full");
+          },
+        },
+      ),
+      McpNotSentError,
+    );
+    assert.equal(toolCalls(), 1);
+    assert.equal(mock.writes, 1);
+  } finally {
+    await mcp.close();
+    await mock.close();
+  }
+});
+
+test("a normal call records dispatchedAt on its ledger row", async () => {
+  const mock = await fixture();
+  const mcp = gateway(mock.url);
+  const dir = await mkdtemp(join(tmpdir(), "mcp-dispatched-"));
+  const store = new Store(dir);
+  const calls = new McpCalls(store, mcp);
+  try {
+    await mcp.discover("mock");
+    const before = Date.now();
+    await calls.execute("conversation", 1, "mock", "execute", {});
+    const [call] = calls.list("conversation");
+    assert.equal(call.state, "done");
+    assert.equal(typeof call.dispatchedAt, "number");
+    assert.ok(call.dispatchedAt! >= before);
+    assert.ok(call.dispatchedAt! <= call.updatedAt);
+  } finally {
+    await calls.close();
+    await mcp.close();
+    store.close();
+    await mock.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a direct call cancelled before dispatch sends no tool and is definitely unsent", async () => {
   const mock = await fixture();
   const mcp = gateway(mock.url);

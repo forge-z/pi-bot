@@ -34,7 +34,7 @@ test("an unanswered approval card is reminded once and then expired", async () =
     const conversationId = await app.telegramChats.ensure(owner);
     const now = Date.now();
     app.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,'paused',?,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,'paused',?,?,?)",
       "call-sweep",
       conversationId,
       "executor",

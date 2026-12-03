@@ -45,6 +45,8 @@ export interface McpCall {
   result: string | null;
   binding: string;
   updatedAt: number;
+  /** Set just before the request is handed to the transport. Null means it never left. */
+  dispatchedAt?: number | null;
 }
 export interface McpInteraction {
   id: string;
@@ -856,17 +858,36 @@ export class McpCalls {
     private onReleased?: (notice: McpReleaseNotice) => void,
   ) {
     store.db
-      .exec(`CREATE TABLE IF NOT EXISTS mcp_calls(id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, server TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, state TEXT NOT NULL, result TEXT, binding TEXT NOT NULL, updatedAt INTEGER NOT NULL);
+      .exec(`CREATE TABLE IF NOT EXISTS mcp_calls(id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, server TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, state TEXT NOT NULL, result TEXT, binding TEXT NOT NULL, updatedAt INTEGER NOT NULL, dispatchedAt INTEGER);
       CREATE TABLE IF NOT EXISTS mcp_interactions(id TEXT PRIMARY KEY, callId TEXT NOT NULL, conversationId TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', response TEXT);
       CREATE INDEX IF NOT EXISTS mcp_calls_conversation ON mcp_calls(conversationId);
       CREATE INDEX IF NOT EXISTS mcp_interactions_conversation ON mcp_interactions(conversationId);
       UPDATE mcp_interactions SET state='expired' WHERE state='pending' AND kind!='resume'
         AND NOT (kind='url' AND json_valid(payload) AND json_extract(payload,'$.source')='url_required_error');
       DELETE FROM mcp_calls WHERE id LIKE 'mcp-stage:%';`);
+    if (
+      !store
+        .all<{ name: string }>("PRAGMA table_info(mcp_calls)")
+        .some((column) => column.name === "dispatchedAt")
+    ) {
+      store.db.exec("ALTER TABLE mcp_calls ADD COLUMN dispatchedAt INTEGER");
+      // A running row from before this column may already have left.
+      store.run(
+        "UPDATE mcp_calls SET dispatchedAt=updatedAt WHERE state='running'",
+      );
+    }
     this.rememberedApprovals = new RememberedApprovals(store);
     for (const call of store.all<McpCall>(
       "SELECT * FROM mcp_calls WHERE state='running'",
     )) {
+      // Never handed to the transport: nothing ran, for a read or a write.
+      if (call.dispatchedAt == null) {
+        store.run(
+          "UPDATE mcp_calls SET state='failed' WHERE id=? AND state='running'",
+          call.id,
+        );
+        continue;
+      }
       let read = false;
       try {
         read = this.isRead(call.server, call.tool, JSON.parse(call.args));
@@ -911,7 +932,7 @@ export class McpCalls {
     if (this.store.get("SELECT 1 FROM mcp_calls WHERE id=?", callId))
       return requestId;
     this.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,'paused',?,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,'paused',?,?,?)",
       callId,
       conversationId,
       server,
@@ -1022,7 +1043,7 @@ export class McpCalls {
       deferred,
     };
     this.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,'paused',NULL,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,'paused',NULL,?,?)",
       callId,
       conversationId,
       server,
@@ -1236,7 +1257,7 @@ export class McpCalls {
     if (signal?.aborted)
       throw new McpNotSentError("MCP call canceled before dispatch.");
     this.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,'running',NULL,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,'running',NULL,?,?)",
       id,
       conversationId,
       server,
@@ -1424,6 +1445,13 @@ export class McpCalls {
         signal: combined,
         binding: call.binding,
         readOnly: this.isRead(call.server, tool, args, true),
+        onDispatch: () => {
+          this.store.run(
+            "UPDATE mcp_calls SET dispatchedAt=? WHERE id=? AND dispatchedAt IS NULL",
+            Date.now(),
+            id,
+          );
+        },
         onElicitation: (params, elicitationSignal) =>
           this.elicit(
             call,
@@ -2008,9 +2036,12 @@ export class McpCalls {
         JSON.stringify(response),
         interaction.id,
       ).changes;
+      // The handler starts the task outside this ledger, so the send point is
+      // not visible here. Count it as dispatched from the accept.
       if (claimed && action === "accept")
         this.store.run(
-          "UPDATE mcp_calls SET state='running',updatedAt=? WHERE id=?",
+          "UPDATE mcp_calls SET state='running',updatedAt=?,dispatchedAt=COALESCE(dispatchedAt,?) WHERE id=?",
+          Date.now(),
           Date.now(),
           call.id,
         );

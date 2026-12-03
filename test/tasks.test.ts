@@ -541,7 +541,7 @@ test("delivery none stops posting and the execution log stays queryable", async 
       ["b", "gmail_send", "skipped"],
     ] as const)
       app.store.run(
-        "INSERT INTO mcp_calls VALUES (?,?,?,?,?,?,NULL,'x',?)",
+        "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,NULL,'x',?)",
         id,
         conversationId,
         "executor",

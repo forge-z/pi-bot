@@ -287,6 +287,8 @@ interface McpCallOptions {
   binding?: string;
   /** A read may be retried after a dropped connection. A mutation may not. */
   readOnly?: boolean;
+  /** Runs right before the request goes to the transport. If it throws, nothing is sent. */
+  onDispatch?: () => void;
   onElicitation?: (
     params: ElicitRequest["params"],
     signal?: AbortSignal,
@@ -1048,6 +1050,13 @@ export class McpGateway implements ToolGateway {
           server,
           "shared",
           async () => {
+            try {
+              options.onDispatch?.();
+            } catch (error) {
+              throw new McpNotSentError(
+                `${safeError(error).message} No tool call was sent.`,
+              );
+            }
             return await client.callTool(
               { name: tool, arguments: args },
               undefined,
