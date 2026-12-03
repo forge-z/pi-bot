@@ -99,6 +99,7 @@ test("polling readiness, health and graceful stop stay offline and create no top
       "thinking",
       "crons",
       "goal",
+      "proactivity",
       "new",
       "resume",
       "stop",

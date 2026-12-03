@@ -26,6 +26,10 @@ export const cleanCommands = [
     description:
       "Tell me once when something happens (any condition or a PR merge); /goal check N checks now",
   },
+  {
+    command: "proactivity",
+    description: "Let routines, tasks, goals and jobs message this topic",
+  },
   { command: "new", description: "Start another conversation in this topic" },
   { command: "resume", description: "Resume a stuck task" },
   { command: "stop", description: "Stop this topic" },
