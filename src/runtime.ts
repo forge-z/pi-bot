@@ -985,11 +985,16 @@ export class Runtime {
               complete,
               signal,
             });
-            if (result.status === "applied")
+            if (result.status === "applied") {
+              const profile = result.profile_written
+                ? ", profile written"
+                : result.profile_skipped
+                  ? `, profile skipped (${result.profile_skipped})`
+                  : "";
               console.info(
-                `Pi-Agent: memory consolidated (${result.bytesBefore} → ${result.bytesAfter} bytes, ${result.removed} removed, ${result.added} added).`,
+                `Pi-Agent: memory consolidated (${result.bytesBefore} → ${result.bytesAfter} bytes, ${result.removed} removed, ${result.added} added${profile}).`,
               );
-            else if (result.reason !== "no_changes" && !signal.aborted)
+            } else if (result.reason !== "no_changes" && !signal.aborted)
               console.info(
                 `Pi-Agent: memory consolidation ${result.status} (${result.reason}).`,
               );

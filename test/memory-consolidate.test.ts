@@ -167,6 +167,9 @@ test("merges an exact duplicate and reports the applied diff and model usage", a
   assert.equal(result.removed, 1);
   assert.equal(result.added, 0);
   assert.deepEqual(result.usage, proposed.usage);
+  // A plan without a profile reports neither a profile write nor a skip.
+  assert.equal("profile_written" in result, false);
+  assert.equal("profile_skipped" in result, false);
   assert.equal(await readFile(f.memory, "utf8"), `${FACT}\n`);
 });
 
@@ -425,6 +428,7 @@ test("writes PROFILE.md from the same consolidation call and keeps MEMORY.md cor
   assert.equal(result.status, "applied");
   assert.equal(result.reason, undefined);
   assert.equal("profile_skipped" in result, false);
+  assert.equal(result.profile_written, true);
   assert.equal(await readFile(f.memory, "utf8"), `${FACT}\n`);
   assert.equal(await readFile(f.profile, "utf8"), PROFILE);
   assert.deepEqual(await readdir(f.backups), ["MEMORY-2026-11-26-030000.md"]);
@@ -466,6 +470,7 @@ test("rejects an empty, invalid or over-limit profile but still applies memory",
     const result = await f.run(plan(`${FACT}\n`, [DUPLICATE], { profile }));
     assert.equal(result.status, "applied", String(profile).slice(0, 40));
     assert.equal(result.profile_skipped, cause);
+    assert.equal("profile_written" in result, false);
     assert.equal(await readFile(f.memory, "utf8"), `${FACT}\n`);
     assert.equal(await readFile(f.profile, "utf8"), "old profile\n");
     assert.deepEqual(await readdir(f.backups), ["MEMORY-2026-11-26-030000.md"]);
@@ -523,6 +528,7 @@ test("refreshes PROFILE.md when the memory plan has no delta, without touching M
   assert.equal(result.removed, 0);
   assert.equal(result.backupPath, null);
   assert.equal(result.profile_skipped, undefined);
+  assert.equal(result.profile_written, true);
   assert.deepEqual(
     (await readdir(join(f.dir, "memory"))).filter(
       (name) => name !== "MEMORY.md" && name !== "PROFILE.md",
@@ -532,6 +538,7 @@ test("refreshes PROFILE.md when the memory plan has no delta, without touching M
   // Neither file would change on the next run: no write, no backup.
   const again = await f.run(plan(original, [], { profile: PROFILE }));
   assert.equal(again.status, "noop");
+  assert.equal("profile_written" in again, false);
   assert.equal(again.reason, "no_changes");
   assert.deepEqual(await readFile(f.memory), before);
   assert.deepEqual((await readdir(join(f.dir, "memory"))).sort(), [
