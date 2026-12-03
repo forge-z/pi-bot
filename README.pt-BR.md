@@ -67,27 +67,26 @@ Consulte [o catálogo de modelos e os níveis de raciocínio](docs/coolify.md#mo
 
 O Telegram registra automaticamente seu menu de comandos. No WhatsApp, digite os comandos na conversa.
 
-| Comando                  | O que faz                                                                                    |
-| ------------------------ | -------------------------------------------------------------------------------------------- |
-| `/model`                 | Escolhe um modelo para esta conversa.                                                        |
-| `/thinking`              | Escolhe o nível de raciocínio do modelo.                                                     |
-| `/crons`                 | Gerencia agendamentos no Telegram ou ativa e desativa agendamentos existentes no WhatsApp.   |
-| `/goal`                  | Acompanha uma condição ou o merge de um PR no Telegram.                                      |
-| `/new`                   | Inicia uma nova conversa e preserva a anterior.                                              |
-| `/resume`                | Retoma trabalho interrompido por uma falha ou limpa a pendência de um resultado MCP incerto. |
-| `/stop`                  | Cancela o trabalho atual.                                                                    |
-| `/queue <message>`       | Guarda uma mensagem para o próximo turno se o bot estiver ocupado.                           |
-| `/compact [focus]`       | Compacta o histórico da conversa, com um foco opcional.                                      |
-| `/status`                | Mostra o modelo, o uso, os servidores MCP, a execução atual e a versão.                      |
-| `/receipt [n]`           | Mostra o recibo de um turno, contando a partir do mais recente.                              |
-| `/job`                   | Mostra o estado, o tempo decorrido e o PR ou erro do último job assíncrono.                  |
-| `/approvals`             | Lista as leituras que você permitiu de forma permanente.                                     |
-| `/revoke <n>`            | Revoga uma permissão permanente.                                                             |
-| `/memory`                | Mostra a memória salva.                                                                      |
-| `/forget <text-or-key>`  | Remove trechos de memória correspondentes ou uma chave exata, conforme o backend.            |
-| `/remember <key> <fact>` | Salva ou atualiza um fato na memória Internal Advanced.                                      |
-| `/help`                  | Mostra a ajuda na conversa.                                                                  |
-| `/start`                 | Mostra a ajuda na conversa.                                                                  |
+| Comando            | O que faz                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------------- |
+| `/model`           | Escolhe um modelo para esta conversa.                                                        |
+| `/thinking`        | Escolhe o nível de raciocínio do modelo.                                                     |
+| `/crons`           | Gerencia agendamentos no Telegram ou ativa e desativa agendamentos existentes no WhatsApp.   |
+| `/goal`            | Acompanha uma condição ou o merge de um PR no Telegram.                                      |
+| `/new`             | Inicia uma nova conversa e preserva a anterior.                                              |
+| `/resume`          | Retoma trabalho interrompido por uma falha ou limpa a pendência de um resultado MCP incerto. |
+| `/stop`            | Cancela o trabalho atual.                                                                    |
+| `/queue <message>` | Guarda uma mensagem para o próximo turno se o bot estiver ocupado.                           |
+| `/compact [focus]` | Compacta o histórico da conversa, com um foco opcional.                                      |
+| `/status`          | Mostra o modelo, o uso, os servidores MCP, a execução atual e a versão.                      |
+| `/receipt [n]`     | Mostra o recibo de um turno, contando a partir do mais recente.                              |
+| `/job`             | Mostra o estado, o tempo decorrido e o PR ou erro do último job assíncrono.                  |
+| `/approvals`       | Lista as leituras que você permitiu de forma permanente.                                     |
+| `/revoke <n>`      | Revoga uma permissão permanente.                                                             |
+| `/memory`          | Mostra a memória salva.                                                                      |
+| `/forget <text>`   | Remove as linhas correspondentes da memória em Markdown.                                     |
+| `/help`            | Mostra a ajuda na conversa.                                                                  |
+| `/start`           | Mostra a ajuda na conversa.                                                                  |
 
 Consulte [comandos e turnos em andamento](docs/durable-tasks.md#chat-commands-and-active-turns) e [objetivos persistentes](docs/durable-tasks.md#persistent-goals) para ver o comportamento e exemplos.
 

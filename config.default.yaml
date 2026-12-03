@@ -337,7 +337,10 @@ whatsapp:
 skills:
   always: []
 
-# Long-term memory on the volume. Restart after changing this block.
+# Long-term memory: local Markdown files under $DATA_DIR/memory (MEMORY.md,
+# PROFILE.md, daily notes, and the nightly consolidation and digest). No
+# embeddings and no external service. On by default; set enabled: false to turn
+# it off. Restart after changing this block.
 # By default the curator uses the conversation's model; no extra model is required.
 memory:
   enabled: true
@@ -348,11 +351,6 @@ memory:
   # curator_model:
   #   provider: openai
   #   model_id: your-configured-model-id
-  # Internal Advanced (SQLite) instead of Markdown: facts are stored only via
-  # /remember, with lexical recall plus optional embeddings. The key is read from
-  # OPENAI_API_KEY in the environment.
-  # backend: advanced
-  # provider: openai
 
 # Subagents (docs/subagents.md). When enabled, the model may call the
 # `subagent` tool to hand self-contained read-only work to a child
