@@ -928,7 +928,7 @@ export function formatUncertainNotice(
 ) {
   const server = plainLabel(value.server, "MCP");
   const tool = plainLabel(value.tool, "call");
-  let text = `Could not verify whether the call to ${server} (${tool}) completed. Check the service and record the result below.`;
+  let text = `Could not verify whether the call to ${server} (${tool}) completed. Check the service and record the result below. Or send /resume to dismiss it; the call may already have run.`;
   const hint = clipHint(uncertainHint(value.input));
   if (hint) text += `\nAbout: ${hint}`;
   return redact ? redact(text) : text;
@@ -990,7 +990,8 @@ function uncertainCallMenu(
     originThreadId,
     conversationId: call.conversationId,
     callId: call.id,
-    callHash: hash(JSON.stringify(call)),
+    // dispatchedAt is left out so buttons issued before that column still match.
+    callHash: hash(JSON.stringify({ ...call, dispatchedAt: undefined })),
     authorizationVersion: app.store.authorizationVersion(
       owner,
       call.conversationId,
@@ -1545,7 +1546,8 @@ export async function verifyMcp(
   if (
     !call ||
     call.state !== "uncertain" ||
-    hash(JSON.stringify(call)) !== data.callHash ||
+    hash(JSON.stringify({ ...call, dispatchedAt: undefined })) !==
+      data.callHash ||
     data.authorizationVersion !==
       app.store.authorizationVersion(data.owner, data.conversationId)
   )

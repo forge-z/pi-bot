@@ -1243,7 +1243,7 @@ test("status after restart reconciles only the explicitly verified action withou
       answered.id,
     );
     f.app.store.run(
-      "INSERT INTO mcp_calls VALUES ('other-lost',?,'other-server','write','{}','uncertain',NULL,'binding',0)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES ('other-lost',?,'other-server','write','{}','uncertain',NULL,'binding',0)",
       id,
     );
     await f.restart();

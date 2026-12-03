@@ -311,7 +311,7 @@ test("validation rejection and a returned write error both fail closed; only a l
     assert.equal(read.isError, undefined);
 
     store.run(
-      "INSERT INTO mcp_calls VALUES ('lost','c','executor','execute','{}','uncertain',NULL,'binding',0)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES ('lost','c','executor','execute','{}','uncertain',NULL,'binding',0)",
     );
     await calls.execute("c", 6, "other", "execute", {
       code: "await tools.call({})",
@@ -320,7 +320,7 @@ test("validation rejection and a returned write error both fail closed; only a l
       calls.execute("c", 7, "executor", "execute", {
         code: "await tools.call({})",
       }),
-      /to this server/,
+      /An earlier write to executor has an uncertain MCP outcome/,
     );
     assert.equal(calls.clearUncertain("c"), 1);
     await calls.execute("c", 8, "executor", "execute", {
@@ -340,7 +340,7 @@ test("boot drops mcp-stage rows and reclassifies a running read and a running wr
     tool TEXT NOT NULL, args TEXT NOT NULL, state TEXT NOT NULL, result TEXT,
     binding TEXT NOT NULL, updatedAt INTEGER NOT NULL)`);
   const insert = store.db.prepare(
-    "INSERT INTO mcp_calls VALUES (?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,?,?,?)",
   );
   insert.run(
     "mcp-stage:1",
@@ -386,6 +386,112 @@ test("boot drops mcp-stage rows and reclassifies a running read and a running wr
       )?.state,
       "uncertain",
     );
+  } finally {
+    store.db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("boot fails a running row that never left and keeps the old rule for one that did", async () => {
+  const root = await dir();
+  const store = new Store(root);
+  const boot = () =>
+    new McpCalls(
+      store,
+      gateway(async () => ({ content: [] })),
+    );
+  boot();
+  const insert = store.db.prepare(
+    "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt,dispatchedAt) VALUES (?,?,?,?,?,'running',NULL,'b',1,?)",
+  );
+  const write = JSON.stringify({ code: "await tools.call({})" });
+  insert.run("write-unsent", "c", "executor", "execute", write, null);
+  insert.run("read-unsent", "c", "executor", "list", "{}", null);
+  insert.run("write-sent", "c", "executor", "execute", write, 5);
+  insert.run("read-sent", "c", "executor", "list", "{}", 5);
+  boot();
+  try {
+    const state = (id: string) =>
+      store.get<{ state: string }>("SELECT state FROM mcp_calls WHERE id=?", id)
+        ?.state;
+    assert.equal(state("write-unsent"), "failed");
+    assert.equal(state("read-unsent"), "failed");
+    assert.equal(state("write-sent"), "uncertain");
+    assert.equal(state("read-sent"), "failed");
+  } finally {
+    store.db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an accepted deferred write counts as dispatched, so a crash in its handler stays uncertain", async () => {
+  const root = await dir();
+  const store = new Store(root);
+  const gw = gateway(async () => ({ content: [] }));
+  const calls = new McpCalls(store, gw);
+  try {
+    calls.noteDeferredApproval("c", "executor", "execute", "Run it?", {
+      task: 1,
+    });
+    const interaction = store.get<{ id: string; callId: string }>(
+      "SELECT id,callId FROM mcp_interactions WHERE conversationId='c'",
+    )!;
+    let seen: { state: string; dispatchedAt: number | null } | undefined;
+    calls.setDeferredDispatch(async () => {
+      // The process dies here; the next boot reads the row.
+      new McpCalls(store, gw);
+      seen = store.get(
+        "SELECT state,dispatchedAt FROM mcp_calls WHERE id=?",
+        interaction.callId,
+      );
+      return { state: "done" as const, text: "ok" };
+    });
+    await calls.decide("c", interaction.id, "accept");
+    assert.equal(seen?.state, "uncertain");
+    assert.equal(typeof seen?.dispatchedAt, "number");
+  } finally {
+    await calls.close();
+    store.db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the dispatchedAt migration runs once and treats old running rows as sent", async () => {
+  const root = await dir();
+  const store = new Store(root);
+  store.db.exec(`CREATE TABLE mcp_calls(
+    id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, server TEXT NOT NULL,
+    tool TEXT NOT NULL, args TEXT NOT NULL, state TEXT NOT NULL, result TEXT,
+    binding TEXT NOT NULL, updatedAt INTEGER NOT NULL)`);
+  store.run(
+    "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES ('old','c','executor','execute','{}','done',NULL,'b',1)",
+  );
+  store.run(
+    "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES ('old-running','c','executor','execute','{}','running',NULL,'b',7)",
+  );
+  const boot = () =>
+    new McpCalls(
+      store,
+      gateway(async () => ({ content: [] })),
+    );
+  boot();
+  boot();
+  try {
+    const columns = store
+      .all<{ name: string }>("PRAGMA table_info(mcp_calls)")
+      .filter((column) => column.name === "dispatchedAt");
+    assert.equal(columns.length, 1);
+    assert.equal(
+      store.get<{ dispatchedAt: number | null }>(
+        "SELECT dispatchedAt FROM mcp_calls WHERE id='old'",
+      )?.dispatchedAt,
+      null,
+    );
+    const running = store.get<{ state: string; dispatchedAt: number | null }>(
+      "SELECT state,dispatchedAt FROM mcp_calls WHERE id='old-running'",
+    );
+    assert.equal(running?.state, "uncertain");
+    assert.equal(running?.dispatchedAt, 7);
   } finally {
     store.db.close();
     await rm(root, { recursive: true, force: true });

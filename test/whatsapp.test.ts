@@ -2279,7 +2279,7 @@ test("WhatsApp approvals are a numbered reply", async () => {
       );
     `);
     app.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,?,?,?)",
       "call-1",
       id,
       "demo",
@@ -2354,7 +2354,7 @@ test("WhatsApp approval requires the full request delivered to the replying JID"
     bindChannelChat(app.store, "whatsapp", JID, id);
     mcpTables(app.store);
     app.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,?,?,?)",
       "call-1",
       id,
       "gmail",
@@ -2516,7 +2516,7 @@ test("a stale WhatsApp approval does not swallow the next reply", async () => {
       undefined,
     );
     app.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,?,?,?)",
       "call-new",
       id,
       "demo",
@@ -3800,7 +3800,7 @@ test("a WhatsApp model number sets the model and an approval number wins", async
       );
     `);
     app.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,?,?,?)",
       "call-1",
       id,
       "demo",

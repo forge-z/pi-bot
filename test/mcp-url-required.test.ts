@@ -555,7 +555,7 @@ test("closing settles a claimed resume queued behind active work as failed witho
     const pausedId = "9".repeat(24);
     const interactionId = randomUUID();
     app.store.run(
-      "INSERT INTO mcp_calls VALUES (?,?,?,?,?,'paused',NULL,?,?)",
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,'paused',NULL,?,?)",
       pausedId,
       id,
       "mock",
