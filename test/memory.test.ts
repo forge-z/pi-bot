@@ -214,7 +214,7 @@ test("curates once after three new direct inputs and 30 idle minutes, with only 
   assert.deepEqual(new MemoryFiles(f.dir).search("laun"), []);
   assert.equal(
     f.app.memory!.forget("prefers TEA"),
-    "Removed 1 matching memory line(s).",
+    "Removed 1 matching memory line(s). The profile and today's digest were filtered too; dated digest notes stay as history.",
   );
   assert.equal(f.app.memory!.show(), "Memory is empty.");
 });

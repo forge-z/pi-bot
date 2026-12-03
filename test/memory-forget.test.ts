@@ -102,9 +102,9 @@ test("/forget filters MEMORY.md, PROFILE.md and the current DIGEST.md", async (t
   const f = await fixture(t);
   await f.write("MEMORY.md", "- Reuniao com Alice\n- Prefers tea\n");
   await f.write("PROFILE.md", "## Estilo\n- Fala com Alice\n");
-  assert.match(
+  assert.equal(
     f.memory.forget("alice"),
-    /^Removed 3 matching memory line\(s\)/,
+    "Removed 3 matching memory line(s). The profile and today's digest were filtered too; dated digest notes stay as history.",
   );
   assert.equal(await f.read("MEMORY.md"), "- Prefers tea\n");
   assert.equal(await f.read("PROFILE.md"), "## Estilo\n");

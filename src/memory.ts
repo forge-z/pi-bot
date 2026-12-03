@@ -245,7 +245,7 @@ export class Memory {
         return this.files.forget(text, [DIGEST_FILE]);
       });
       return count
-        ? `Removed ${count} matching memory line(s).`
+        ? `Removed ${count} matching memory line(s). The profile and today's digest were filtered too; dated digest notes stay as history.`
         : "No matching memory lines.";
     } catch {
       return "Memory could not be fully updated.";
