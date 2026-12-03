@@ -510,8 +510,7 @@ const CLEAN_HELP = [
   "/stop — stop this topic",
   "/compact — compact this topic (optional instructions)",
   "/memory — show saved memory",
-  "/forget <text> — Markdown: matching lines; advanced: exact key",
-  "/remember <key> <fact> — save a fact under a stable key (advanced memory)",
+  "/forget <text> — remove matching memory lines",
   "/queue <message> — with a turn running, the message waits and is answered in its own turn; otherwise it is sent as a normal message",
   "/status — status, including tokens and cost",
   "/receipt [n] — turn receipt",
@@ -1510,9 +1509,6 @@ export class Telegram {
       } else if (command === "forget") {
         this.app.telegramChats.authorize(id, owner);
         reply(this.app.forgetMemory(text.slice("/forget".length).trim()));
-      } else if (command === "remember") {
-        this.app.telegramChats.authorize(id, owner);
-        reply(this.app.rememberMemory(text.slice("/remember".length).trim()));
       } else if (command === "receipt") {
         reply(
           commandReceipt(
