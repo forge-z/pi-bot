@@ -320,8 +320,8 @@ async function consolidateMemoryFromConsole(
   dir: string,
   memory: HarnessConfig["memory"],
 ) {
-  if (!memory.enabled || (memory.backend && memory.backend !== "local"))
-    throw new Error("Memory consolidation requires Internal Markdown memory.");
+  if (!memory.enabled)
+    throw new Error("Memory consolidation requires memory to be enabled.");
   if (!existsSync(join(dir, "app.sqlite")))
     throw new Error(
       "Memory consolidation requires an initialized bot data directory.",

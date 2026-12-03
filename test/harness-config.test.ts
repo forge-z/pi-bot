@@ -673,40 +673,18 @@ test("WhatsApp attachment URLs are off by default and the list applies", async (
   }
 });
 
-test("Memory config keeps Markdown defaults and rejects invalid external selection", async (t) => {
+test("Memory config keeps Markdown defaults and rejects an invalid selection", async (t) => {
   const root = await dir();
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [yaml, expected] of [
     ["", { enabled: true }],
-    ["memory: {backend: local}", { enabled: true, backend: "local" }],
-    [
-      "memory: {backend: advanced, provider: openai}",
-      { enabled: true, backend: "advanced", provider: "openai" },
-    ],
-    ["memory: {backend: advanced}", { enabled: false }],
-    [
-      "memory: {backend: executor, app: foo-bar}",
-      { enabled: true, backend: "executor", app: "foo-bar" },
-    ],
-    [
-      "memory: {backend: executor, app: foobar, enabled: false}",
-      { enabled: false, backend: "executor", app: "foobar" },
-    ],
-    ["memory: {backend: executor}", { enabled: false }],
-    ["memory: {backend: executor, app: Foo-bar}", { enabled: false }],
-    ['memory: {backend: executor, app: " foo-bar "}', { enabled: false }],
-    ["memory: {backend: executor, app: fôo}", { enabled: false }],
-    ["memory: {backend: executor, app: -foo}", { enabled: false }],
-    ["memory: {backend: executor, app: foo-}", { enabled: false }],
-    [`memory: {backend: executor, app: ${"a".repeat(64)}}`, { enabled: false }],
+    ["memory: {backend: local}", { enabled: true }],
+    ["memory: {enabled: false}", { enabled: false }],
     ["memory: {backend: sqlite}", { enabled: false }],
     ["memory: {backend: null}", { enabled: false }],
     ["memory: {app: foobar}", { enabled: false }],
     ["memory: disabled", { enabled: false }],
-    [
-      "memory: {backend: executor, app: foobar}\nmcp_servers: []",
-      { enabled: false },
-    ],
+    ["memory: {backend: local}\nmcp_servers: []", { enabled: false }],
   ].map(
     ([yaml, expected], index) => [yaml as string, { expected, index }] as const,
   )) {
@@ -718,4 +696,56 @@ test("Memory config keeps Markdown defaults and rejects invalid external selecti
       yaml,
     );
   }
+});
+
+test("A removed memory backend logs one warning and keeps the local memory", async (t) => {
+  const root = await dir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const warn = t.mock.method(console, "warn", () => {});
+  const error = t.mock.method(console, "error", () => {});
+  for (const [yaml, backend, expected] of [
+    [
+      "memory: {backend: advanced, provider: openai}",
+      "advanced",
+      { enabled: true },
+    ],
+    ["memory: {backend: advanced}", "advanced", { enabled: true }],
+    [
+      "memory: {backend: executor, app: foo-bar}",
+      "executor",
+      { enabled: true },
+    ],
+    [
+      "memory: {backend: executor, app: Foo-bar}",
+      "executor",
+      { enabled: true },
+    ],
+    ["memory: {backend: executor}", "executor", { enabled: true }],
+    [
+      "memory: {backend: executor, app: foobar, enabled: false}",
+      "executor",
+      { enabled: false },
+    ],
+    [
+      "memory:\n  backend: advanced\n  provider: openai\n  consolidation: {enabled: true}\n  curator_model: {provider: faux, model_id: cheap}",
+      "advanced",
+      {
+        enabled: true,
+        consolidation: { enabled: true },
+        curatorModel: { provider: "faux", modelId: "cheap" },
+      },
+    ],
+  ] as const) {
+    const CONFIG_FILE = join(root, `legacy-${warn.mock.callCount()}.yaml`);
+    await writeFile(CONFIG_FILE, yaml);
+    const before = warn.mock.callCount();
+    assert.deepEqual(loadHarnessConfig({ CONFIG_FILE }).memory, expected, yaml);
+    // A cached reload of the same file does not repeat the warning.
+    loadHarnessConfig({ CONFIG_FILE });
+    assert.equal(warn.mock.callCount(), before + 1, yaml);
+    assert.deepEqual(warn.mock.calls.at(-1)!.arguments, [
+      `Pi-Agent: memory.backend "${backend}" was removed. Using the local Markdown memory.`,
+    ]);
+  }
+  assert.equal(error.mock.callCount(), 0);
 });

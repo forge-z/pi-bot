@@ -16,17 +16,11 @@ import {
 import { hash, type Store } from "./store.js";
 import type { ModelSettings } from "./settings.js";
 
-interface LocalMemoryConfig {
+export interface MemoryConfig {
   enabled: boolean;
-  backend?: "local";
   curatorModel?: { provider: string; modelId: string };
   consolidation?: { enabled: boolean };
 }
-
-export type MemoryConfig =
-  | LocalMemoryConfig
-  | { enabled: boolean; backend: "executor"; app: string }
-  | { enabled: boolean; backend: "advanced"; provider: "openai" };
 
 const IDLE_MS = 30 * 60_000;
 const INPUT_LIMIT = 32_000;
@@ -179,7 +173,7 @@ export class Memory {
   constructor(
     dir: string,
     private readonly store: Store,
-    private readonly config: LocalMemoryConfig,
+    private readonly config: MemoryConfig,
     private readonly models: Models,
     private readonly modelFor: (id: string) => Promise<ModelSettings>,
     private readonly answerFor: (

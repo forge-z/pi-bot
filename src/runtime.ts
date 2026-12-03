@@ -6,12 +6,6 @@ import {
   runMemoryConsolidation,
 } from "./memory-consolidate.js";
 import { runMemoryDigest } from "./memory-digest.js";
-import { AdvancedMemory } from "./memory-advanced.js";
-import {
-  ExecutorMemory,
-  executorMemoryConnection,
-  selectMemoryRequest,
-} from "./memory-executor.js";
 import { withTextModelFallback } from "./text-model-fallback.js";
 import { discardTelegramControls } from "./telegram-controls.js";
 import {
@@ -450,8 +444,6 @@ export interface RuntimeOptions {
   provider?: string;
   now?: () => number;
   env?: Record<string, string | undefined>;
-  /** Deadline for one memory embedding request. Tests use a short value. */
-  memoryEmbeddingDeadlineMs?: number;
   /**
    * How long a background MCP rediscovery may run before `/status` says it did
    * not answer. Defaults to one discovery page. Tests use a short value.
@@ -532,45 +524,18 @@ export class Runtime {
   readonly turnReceipts: TurnReceipts;
   readonly store: Store;
   readonly memory?: Memory;
-  readonly advancedMemory?: AdvancedMemory;
-  private readonly executorMemoryApp?: string;
-  private readonly executorMemory?: ExecutorMemory;
 
-  /** What /status prints for memory: backend plus, on local, the file sizes. */
+  /** What /status prints for memory: the local file sizes, or disabled. */
   memoryStatusLine() {
-    if (this.executorMemoryApp) return `executor (${this.executorMemoryApp})`;
-    if (this.advancedMemory) return "advanced (SQLite)";
     return this.memory ? this.memory.status() : "disabled";
   }
 
   showMemory() {
-    return (
-      this.memory?.show() ??
-      this.advancedMemory?.show() ??
-      this.memoryManagementHint()
-    );
+    return this.memory?.show() ?? "Memory is disabled.";
   }
 
   forgetMemory(text: string) {
-    return (
-      this.memory?.forget(text) ??
-      this.advancedMemory?.forget(text) ??
-      this.memoryManagementHint()
-    );
-  }
-
-  /** `/remember` stores only in Internal Advanced memory, explicitly by a human. */
-  rememberMemory(argument: string) {
-    if (this.advancedMemory) return this.advancedMemory.remember(argument);
-    return this.executorMemoryApp
-      ? `Retain facts in the private Executor app ${this.executorMemoryApp}.`
-      : "The /remember command needs Internal Advanced memory (setup: 7 - Memory, option 2).";
-  }
-
-  private memoryManagementHint() {
-    return this.executorMemoryApp
-      ? `Review or forget facts in the private Executor app ${this.executorMemoryApp}.`
-      : "Memory is disabled.";
+    return this.memory?.forget(text) ?? "Memory is disabled.";
   }
 
   readonly models: MutableModels;
@@ -971,31 +936,7 @@ export class Runtime {
     options.initialize?.(this.store);
     this.commands = new Commands(this);
     const memory = loadHarnessConfig(options.env ?? process.env).memory;
-    if (memory.enabled && memory.backend === "executor") {
-      this.executorMemoryApp = memory.app;
-      if (
-        options.gateway instanceof McpGateway &&
-        executorMemoryConnection(options.gateway.config)
-      )
-        this.executorMemory = new ExecutorMemory(
-          options.gateway,
-          memory.app,
-          (text) => redactSecretPatterns(options.redact?.(text) ?? text),
-        );
-    } else if (memory.enabled && memory.backend === "advanced") {
-      this.advancedMemory = new AdvancedMemory(
-        options.dir,
-        memory.provider,
-        (text) => redactSecretPatterns(options.redact?.(text) ?? text),
-        options.env ?? process.env,
-        options.memoryEmbeddingDeadlineMs,
-        () => this.now(),
-      );
-    } else if (
-      memory.enabled &&
-      memory.backend !== "executor" &&
-      memory.backend !== "advanced"
-    ) {
+    if (memory.enabled) {
       const timeZone = memoryTimeZone(options.env ?? process.env);
       this.memory = new Memory(
         options.dir,
@@ -1802,44 +1743,8 @@ export class Runtime {
                   )
                     ? app!.memory.withContext(messages ?? request.messages)
                     : undefined;
-                const selected =
-                  !run.offer && (app!.executorMemory || app!.advancedMemory)
-                    ? selectMemoryRequest(run.userRequests)
-                    : undefined;
-                const external =
-                  selected && app!.executorMemory
-                    ? await app!.executorMemory?.withContext(
-                        messages ?? request.messages,
-                        String(api.conversationId),
-                        selected,
-                        (await api.entry(selected.entry, ctx))?.model?.[0],
-                        async () =>
-                          (
-                            await app!.harness.conversation(
-                              api.conversationId,
-                              ctx,
-                            )
-                          )?.context(ctx),
-                      )
-                    : undefined;
-                const advanced =
-                  selected && app!.advancedMemory
-                    ? await app!.advancedMemory.withContext(
-                        messages ?? request.messages,
-                        String(api.conversationId),
-                        selected,
-                        (await api.entry(selected.entry, ctx))?.model?.[0],
-                        async () =>
-                          (
-                            await app!.harness.conversation(
-                              api.conversationId,
-                              ctx,
-                            )
-                          )?.context(ctx),
-                      )
-                    : undefined;
-                if (memory || external || advanced || messages) {
-                  const base = memory ?? external ?? advanced ?? messages;
+                if (memory || messages) {
+                  const base = memory ?? messages;
                   // The interactive budget note rides one request only, when the
                   // wall clock ran out; refusals carry the same message after it.
                   const note = app!.turnBudgetNote(String(api.conversationId));
@@ -1855,7 +1760,7 @@ export class Runtime {
                       ],
                     };
                   return {
-                    messages: memory ?? external ?? advanced ?? messages!,
+                    messages: memory ?? messages!,
                   };
                 }
                 const note = app!.turnBudgetNote(String(api.conversationId));
@@ -4134,8 +4039,6 @@ export class Runtime {
         .finally(() => {
           turnTelemetry.end(key, this.closing);
           this.monitors.delete(key);
-          this.executorMemory?.finish(conversationId, requestId);
-          this.advancedMemory?.finish(conversationId, requestId);
           this.progressBudgets.delete(`${conversationId}:${requestId}`);
           // A goal round that ended without goal_reached sends nothing.
           this.goalHeld.delete(`${conversationId}:${requestId}`);
@@ -4170,38 +4073,23 @@ export class Runtime {
   ) {
     let offer = false;
     let requestId: string | undefined;
-    const userRequests: { requestId: string; text: string; entry: EntryId }[] =
-      [];
     for (const id of inputs) {
       const submission = await this.harness.submission(id, context);
       if (!submission) continue;
       const record = await submission.status(context);
       if (!record.requestId) continue;
-      const row = this.store.get<{ source: string; text: string }>(
-        "SELECT source, text FROM requests WHERE conversationId=? AND requestId=?",
+      const source = this.store.get<{ source: string }>(
+        "SELECT source FROM requests WHERE conversationId=? AND requestId=?",
         conversationId,
         record.requestId,
-      );
-      const source = row?.source;
-      if (
-        (this.executorMemory || this.advancedMemory) &&
-        row &&
-        record.type === "input" &&
-        record.entry !== undefined &&
-        ["web", "telegram", "whatsapp"].includes(row.source)
-      )
-        userRequests.push({
-          requestId: record.requestId,
-          text: row.text,
-          entry: record.entry,
-        });
+      )?.source;
       if (source !== "task" && source !== "job") continue;
       if (source === "job" && this.pendingJobs.userDispatched(record.requestId))
         continue;
       offer = true;
       if (!requestId || source === "task") requestId = record.requestId;
     }
-    return { offer, requestId, userRequests };
+    return { offer, requestId };
   }
   /** Hold one `notify` of a goal round until goal_reached; a replayed call
    * with the same id replaces its own entry instead of adding a copy. */
@@ -4721,7 +4609,6 @@ export class Runtime {
   async close() {
     this.closing = true;
     await this.memory?.close();
-    await this.advancedMemory?.close();
     this.options.heartbeat?.close();
     this.disarmMcpDiscoveryDeadline();
     clearInterval(this.trashTimer);

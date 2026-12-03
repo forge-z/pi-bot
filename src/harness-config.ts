@@ -10,7 +10,6 @@ import {
 import { dirname, join } from "node:path";
 import { isMap, parse, parseDocument, type Document } from "yaml";
 import { DEFAULT_REACTION_DELAY_MS, reactionDelayMs } from "./reaction-ack.js";
-import { validMemorySlug } from "./memory-executor.js";
 import type { MemoryConfig } from "./memory.js";
 import { MCP_DEFER_ABOVE_BYTES } from "./mcp.js";
 import {
@@ -443,37 +442,29 @@ export function findRole(roles: HarnessConfig["roles"], name: string) {
 function memoryFrom(raw: unknown, user: Record<string, unknown>): MemoryConfig {
   const value = isRecord(raw) ? raw : {};
   const selection = isRecord(user.memory) ? user.memory : value;
-  const { backend, app, provider } = selection;
+  const { backend } = selection;
   const enabled = value.enabled !== false;
-  if (backend === "advanced" && provider !== "openai") {
-    console.error(
-      "Pi-Agent: memory.provider is invalid. OpenAI is the only supported provider for advanced memory. Memory is disabled.",
-    );
-    return { enabled: false };
-  }
+  // The SQLite and Executor memory backends were removed; an old config keeps
+  // working on the local Markdown memory.
+  const removed = backend === "advanced" || backend === "executor";
   if (
     (Object.hasOwn(user, "memory") && !isRecord(user.memory)) ||
     (Object.hasOwn(selection, "enabled") &&
       typeof selection.enabled !== "boolean") ||
-    (backend === "executor"
-      ? !validMemorySlug(app)
-      : backend !== "advanced" &&
-        backend !== "local" &&
-        (Object.hasOwn(selection, "backend") ||
-          Object.hasOwn(selection, "app")))
+    (!removed &&
+      backend !== "local" &&
+      (Object.hasOwn(selection, "backend") || Object.hasOwn(selection, "app")))
   ) {
     console.error(
       "Pi-Agent: memory configuration is invalid. Memory is disabled.",
     );
     return { enabled: false };
   }
-  if (backend === "executor" && validMemorySlug(app))
-    return { enabled, backend, app };
-  if (backend === "advanced") return { enabled, backend, provider: "openai" };
-  const config: MemoryConfig = {
-    enabled,
-    ...(backend === "local" ? { backend } : {}),
-  };
+  if (removed)
+    console.warn(
+      `Pi-Agent: memory.backend "${backend}" was removed. Using the local Markdown memory.`,
+    );
+  const config: MemoryConfig = { enabled };
   if (isRecord(value.consolidation) && value.consolidation.enabled === true)
     config.consolidation = { enabled: true };
   if (value.curator_model != null) {
@@ -678,29 +669,6 @@ export function assertConfigCreationAccess(path: string) {
       (error as NodeJS.ErrnoException).code,
     );
   }
-}
-
-export function saveMemoryBackend(
-  env: Env,
-  selection:
-    | { backend: "local" }
-    | { backend: "executor"; app: string }
-    | { backend: "advanced"; provider: "openai" },
-) {
-  if (selection.backend === "executor" && !validMemorySlug(selection.app))
-    throw new Error("Invalid memory app slug");
-  updateUserConfig(env, (doc) => {
-    if (!isMap(doc.get("memory", true))) doc.set("memory", doc.createNode({}));
-    doc.setIn(["memory", "backend"], selection.backend);
-    if (selection.backend === "executor") {
-      doc.setIn(["memory", "app"], selection.app);
-    } else {
-      doc.deleteIn(["memory", "app"]);
-    }
-    if (selection.backend === "advanced")
-      doc.setIn(["memory", "provider"], selection.provider);
-    else doc.deleteIn(["memory", "provider"]);
-  });
 }
 
 /** The tool list this server uses. No list of its own means executor's list. */
