@@ -622,6 +622,20 @@ export class DurableTasks {
     );
   }
 
+  /**
+   * Id, state and goal of this conversation's tasks in `states`, newest first.
+   * The state filter runs in SQL, so finished history is never read.
+   */
+  listInStates(conversationId: string, states: readonly DurableTaskState[]) {
+    if (!states.length) return [];
+    return this.store.all<Pick<DurableTask, "id" | "state" | "goal">>(
+      `SELECT id,state,goal FROM durable_tasks WHERE conversationId=? AND state IN (${states.map(() => "?").join(",")})
+       ORDER BY createdAt DESC, rowid DESC`,
+      conversationId,
+      ...states,
+    );
+  }
+
   get(conversationId: string, id: string) {
     return this.store.get<DurableTask>(
       "SELECT * FROM durable_tasks WHERE conversationId=? AND id=?",

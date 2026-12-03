@@ -965,6 +965,8 @@ export class Runtime {
       config: config.durableTasks,
       dir: options.dir,
     });
+    // At boot, so the per-message board never probes for the table.
+    this.pendingJobs.ensure();
     this.telegramChats = new TelegramChats(this);
     options.initialize?.(this.store);
     this.commands = new Commands(this);
@@ -2933,14 +2935,16 @@ export class Runtime {
     const quiet =
       source === "task" ||
       (source === "job" && !this.pendingJobs.userDispatched(requestId));
-    const goalRound = !!this.tasks.goalRunTask(conversationId, requestId);
+    // Only a task run carries a task_runs requestId, so other sources skip the query.
+    const goalRound =
+      source === "task" && !!this.tasks.goalRunTask(conversationId, requestId);
     if (quiet) {
       const chat = scheduledChat(this.store, conversationId, requestId);
       const known = chat ? recentChatLines(this.store, chat) : "";
       parts.push(
         known ? `${SCHEDULED_DELIVERY}\n\n${known}` : SCHEDULED_DELIVERY,
       );
-      if (source === "task" && goalRound) parts.push(GOAL_ROUND_CONTRACT);
+      if (goalRound) parts.push(GOAL_ROUND_CONTRACT);
     } else if (
       source === "system" &&
       this.systemDelivers(conversationId, requestId)
@@ -2967,8 +2971,9 @@ export class Runtime {
         .slice(0, LIST_GOAL_MAX)
         .join("")
         .trimEnd();
-    const durable = this.durableTasks.list(conversationId);
-    const lines = (["running", "ready_for_review"] as const).flatMap((state) =>
+    const openStates = ["running", "ready_for_review"] as const;
+    const durable = this.durableTasks.listInStates(conversationId, openStates);
+    const lines = openStates.flatMap((state) =>
       durable
         .filter((task) => task.state === state)
         .map(
@@ -2998,24 +3003,18 @@ export class Runtime {
           `- goal ${shortId(goal.id)} pending: ${title(goal.prTaskId ? goal.title : goal.prompt)}`,
         );
     }
-    // The poller creates pending_jobs on first use; no table means no job.
-    if (
-      this.store.get(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_jobs'",
-      )
-    )
-      // `*`: job_state is a later column the poller adds on its first use.
-      for (const job of this.store.all<{
-        tool: string;
-        goal: string | null;
-        job_state?: string | null;
-      }>(
-        "SELECT * FROM pending_jobs WHERE conversation_id=? AND delivered_at IS NULL ORDER BY id",
-        conversationId,
-      ))
-        lines.push(
-          `- job ${job.job_state ?? "pending"}: ${title(job.goal) || title(job.tool.split(".").at(-1))}`,
-        );
+    // Boot created and migrated pending_jobs, job_state included.
+    for (const job of this.store.all<{
+      tool: string;
+      goal: string | null;
+      job_state: string | null;
+    }>(
+      "SELECT tool,goal,job_state FROM pending_jobs WHERE conversation_id=? AND delivered_at IS NULL ORDER BY id",
+      conversationId,
+    ))
+      lines.push(
+        `- job ${job.job_state ?? "pending"}: ${title(job.goal) || title(job.tool.split(".").at(-1))}`,
+      );
     if (!lines.length) return "";
     const shown = lines.slice(0, PENDING_BOARD_ITEMS);
     if (lines.length > shown.length)

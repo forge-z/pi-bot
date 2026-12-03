@@ -565,16 +565,8 @@ test("a child sends reads, refuses writes before sending, and skips approval and
       assert.equal(fixture.app.mcpCalls.interactions(child).length, 0);
     assert.equal(fixture.app.mcpCalls.interactions(id).length, 0);
     assert.equal(dispatches, 0);
-    // pending_jobs is created on first use; a turn alone no longer creates it.
-    if (
-      fixture.app.store.get(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_jobs'",
-      )
-    )
-      assert.equal(
-        fixture.app.store.all("SELECT 1 FROM pending_jobs").length,
-        0,
-      );
+    // pending_jobs exists from boot; a turn alone adds no row to it.
+    assert.equal(fixture.app.store.all("SELECT 1 FROM pending_jobs").length, 0);
     assert.equal(fixture.app.store.all("SELECT 1 FROM deliveries").length, 0);
   } finally {
     await close(fixture);
