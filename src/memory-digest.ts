@@ -203,6 +203,10 @@ export async function runMemoryDigest(
   try {
     // Verify and write while holding the SQLite writer, like the other memory writers.
     return store.savepoint("memory_digest", (): MemoryDigestResult => {
+      // The lock comes from the UPDATE itself: a write statement takes the
+      // SQLite writer lock even when no row matches (DIGEST_KEY need not exist),
+      // and holds it until the savepoint ends, so another connection's
+      // BEGIN IMMEDIATE waits instead of interleaving with this write.
       store.run("UPDATE meta SET value=value WHERE key=?", DIGEST_KEY);
       const digest = digestText(raw, files);
       if ("skip" in digest) return { status: digest.skip };
