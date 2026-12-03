@@ -2967,8 +2967,9 @@ export class Runtime {
         .slice(0, LIST_GOAL_MAX)
         .join("")
         .trimEnd();
-    const durable = this.durableTasks.list(conversationId);
-    const lines = (["running", "ready_for_review"] as const).flatMap((state) =>
+    const openStates = ["running", "ready_for_review"] as const;
+    const durable = this.durableTasks.listInStates(conversationId, openStates);
+    const lines = openStates.flatMap((state) =>
       durable
         .filter((task) => task.state === state)
         .map(
