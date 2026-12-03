@@ -54,7 +54,7 @@ test("Pi 1.8.0 migrates durable SQLite to schema 3 and purge accepts a sleeping 
     );
     await fixture.database.run(
       `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
-       VALUES (2, ?, json_quote(?), 'sleeping', 0, 0, ?)`,
+       VALUES (2, ?, ?, 'sleeping', 0, 0, ?)`,
       SLEEPING_CONVERSATION,
       record.kind,
       JSON.stringify(record),
@@ -69,8 +69,25 @@ test("Pi 1.8.0 migrates durable SQLite to schema 3 and purge accepts a sleeping 
       },
     );
 
+    // Schema 3 indexes plain text: a kind still in the old JSON-literal form
+    // disagrees with its record and blocks the purge.
     await fixture.database.run(
-      "UPDATE durable_schema SET version=3 WHERE singleton=1",
+      "UPDATE tasks SET kind=json_quote(kind) WHERE id=2",
+    );
+    await assert.rejects(
+      () => assertDurablePurgeSafe(fixture.database, IDLE_CONVERSATION),
+      (error: unknown) => {
+        assert.ok(error instanceof TrashBlockedError);
+        assert.match(error.message, /Inconsistent history metadata/);
+        return true;
+      },
+    );
+    await fixture.database.run(
+      "UPDATE tasks SET kind=json_extract(kind,'$') WHERE id=2",
+    );
+
+    await fixture.database.run(
+      "UPDATE durable_schema SET version=4 WHERE singleton=1",
     );
     await assert.rejects(
       () => assertDurablePurgeSafe(fixture.database, IDLE_CONVERSATION),
