@@ -129,7 +129,7 @@ interface MemoryInput {
   text: string;
 }
 
-/** Size in the same short shape /status uses elsewhere. */
+/** Short size for the /status memory line: bytes below 1 KB, else "1,1 KB". */
 function tamanho(bytes: number) {
   return bytes < 1024
     ? `${bytes} B`
