@@ -261,11 +261,13 @@ const REASON_LABELS: Record<string, string> = {
   budget_turns: "limite de turnos esgotado",
   restart: "reinício do serviço",
 };
-const LIST_GOAL_MAX = 60;
+/** Code points of a task goal shown in a one-line listing. */
+export const LIST_GOAL_MAX = 60;
 /** Shortest id prefix the durable_task tool resolves; the full id is 36 characters. */
 export const DURABLE_TASK_ID_PREFIX_MIN = 4;
 
-function shortId(id: string) {
+/** The id prefix shown to the user; the full id is 36 characters. */
+export function shortId(id: string) {
   return id.slice(0, 8);
 }
 
