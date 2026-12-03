@@ -269,6 +269,43 @@ export function assistantTimeZone(
     return "America/Sao_Paulo";
   }
 }
+/** An IANA zone Intl accepts. Fixed offsets are refused, as in task schedules. */
+function validTimeZone(zone: string | undefined) {
+  if (!zone || /^[+-]/.test(zone)) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: zone }).format(0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/**
+ * The one zone for memory: daily note names, the consolidation schedule, the
+ * digest day and its once-a-day delivery. Order: `TZ` when it is a valid IANA
+ * zone, otherwise the system zone from Intl, otherwise UTC. An invalid `TZ` is
+ * logged, so a typo does not silently move the day boundary.
+ */
+export function memoryTimeZone(
+  env: Record<string, string | undefined> = process.env,
+  systemZone: () => string | undefined = () =>
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+  log: (line: string) => void = console.warn,
+) {
+  const configured = env.TZ?.trim();
+  if (validTimeZone(configured)) return configured!;
+  let system: string | undefined;
+  try {
+    system = systemZone();
+  } catch {
+    system = undefined;
+  }
+  const zone = validTimeZone(system) ? system! : "UTC";
+  if (configured)
+    log(
+      `Pi-Agent: TZ ${JSON.stringify(configured)} ignored (not a valid IANA time zone); memory uses ${zone}.`,
+    );
+  return zone;
+}
 /**
  * Calendar date frozen onto one admitted message. No clock time: DeepSeek caches
  * an exact prefix, and the system prompt is folded to the front of every request.
@@ -956,6 +993,7 @@ export class Runtime {
       memory.backend !== "executor" &&
       memory.backend !== "advanced"
     ) {
+      const timeZone = memoryTimeZone(options.env ?? process.env);
       this.memory = new Memory(
         options.dir,
         this.store,
@@ -966,16 +1004,13 @@ export class Runtime {
           this.taskTurnAnswer(await this.conversation(id), id, requestId),
         (id) => this.isTurnBusy(id),
         () => this.now(),
-        (options.env ?? process.env).TZ?.trim() || "UTC",
+        timeZone,
       );
       if (memory.consolidation?.enabled) {
         const complete = memoryConsolidationModel(
           this.models,
           () => memory.curatorModel ?? this.settings.defaults(),
         );
-        const timeZone =
-          (options.env ?? process.env).TZ?.trim() ||
-          Intl.DateTimeFormat().resolvedOptions().timeZone;
         this.tasks.scheduleMemoryConsolidation(timeZone, async (signal) => {
           try {
             const result = await runMemoryConsolidation({
