@@ -4,7 +4,7 @@ Validation on 2026-10-22, in an isolated worktree and temporary test volumes. No
 
 ## Automated checks
 
-- `npm ci` with the committed lockfile; Pi durable/AI/chord are pinned to 1.4.0 (aligned with [packages/durable](https://github.com/earendil-works/pi/tree/v1.4.0/packages/durable) on Pi `v1.4.0`).
+- `npm ci` with the committed lockfile; Pi durable/AI/chord are pinned to 1.8.0 (aligned with [packages/durable](https://github.com/earendil-works/pi/tree/v1.8.0/packages/durable) on Pi `v1.8.0`).
 - Internal `defineTool` handlers return model text via `output`, not `content`, per pi-durable 1.2+.
 - `npm run check`, `npm run lint`, `npm run build`, `npm run format:check` and `git diff --check` pass.
 - `npm test`: **395 passed, 0 failed**, with concurrency limited to 2.
@@ -43,6 +43,6 @@ The immutable source route uses a compatibility `web_telegram` enum internally; 
 
 ## Runtime notes
 
-- The harness is Pi 1.7.0 (`pi-ai`, `pi-durable`, and `chord`). Conversations stay in `durable.sqlite`. The process is headless, so a turn runs without a Continue, Fork, or Cancel prompt. Deferred MCP search matches a tool whose parameters only name a model through a local `$ref`. The OpenAI, Azure, and Codex catalogs include GPT-6.2 Astra and GPT-6.2 Sol. `/thinking` does not offer `off` for those models. A conversation keeps the model it already saved.
+- The harness is Pi 1.8.0 (`pi-ai`, `pi-durable`, and `chord`), and `durable.sqlite` runs on SQLite schema 3. Conversations stay in `durable.sqlite`. The process is headless, so a turn runs without a Continue, Fork, or Cancel prompt. Deferred MCP search matches a tool whose parameters only name a model through a local `$ref`. The OpenAI, Azure, and Codex catalogs include GPT-6.2 Astra and GPT-6.2 Sol. `/thinking` does not offer `off` for those models. A conversation keeps the model it already saved.
 - Chat history, credentials, and the ledger are only as private as the volume and the host.
 - The assistant has no shell, file, patch, or browser of its own. MCP results are untrusted data.
