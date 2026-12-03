@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated the agent runtime to [Pi v1.8.0](https://github.com/earendil-works/pi/releases/tag/v1.8.0): `pi-ai`, `pi-durable`, and `chord` 1.8.0. `pi-durable` 1.8.0 migrates `durable.sqlite` to SQLite schema 3, which stores task and document kinds, request IDs and keys as plain text. The migration runs on the first boot with the new image; an earlier image cannot open that ledger.
 - Updated the agent runtime to [Pi v1.7.0](https://github.com/earendil-works/pi/releases/tag/v1.7.0): `pi-ai`, `pi-durable`, and `chord` 1.7.0. `pi-durable` 1.7.0 only adds `usage.imageOutput` to its usage totals. The Pi v1.7.0 catalog replaces the retired `qwen4-max-preview` with `qwen4-max` and moves the `cloudflare-workers-ai`/`cloudflare-ai-gateway` default to `@cf/zai-org/glm-5.3`; a saved conversation keeps its model.
 - New `/goal` goals check at most once an hour: the interval range is 60 to 1440 minutes. 60 minutes is 1 request/hour per goal, so up to 60 simultaneous goals stay under GitHub's 60/hour unauthenticated limit. Goals saved earlier with a shorter interval keep it.
 - A GitHub rate limit (HTTP 403/429) no longer uses up a goal's checks: the goal retries at its interval and the chat is told once when it starts.
@@ -34,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A queued durable task survives a restart. Startup interrupts only running tasks; a queued task stays queued, is due again at startup, and the next scheduler tick runs it. Before, every restart moved queued tasks to `interrupted`, so a task created before a deploy never ran.
 - A durable task attempt that ends without an answer (turn or wall-clock budget, any other failure, or the startup scan) now writes an artifact: a header saying the run did not finish, the reason and the elapsed time, then the text the run wrote. `show` no longer prints only the metadata of a failed task.
 - A natural-language `/goal` check cap written with an accent (`até 10 verificações`) is now read instead of silently falling back to 200, and an out-of-range cap (`no máximo 1000`, `max 2000`) is refused instead of being cut to its first digits or ignored. A cap written as `10x` or `10 vezes`, or with a thousands separator (`1.000`), keeps its meaning instead of silently falling back to 200 or being read as 1.
+- A permanent purge no longer fails with `TrashBlockedError` (HTTP 409) on a `durable.sqlite` migrated to schema 3. The safety check accepted only schemas 1 and 2 and compared schema 3 rows, stored as plain text, against the schema 2 format, so every purge was refused. Each version is now checked in its own row format and an unknown version is still refused.
 
 ## [0.6.0] - 2026-11-28
 
