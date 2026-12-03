@@ -25,8 +25,12 @@ export const PROFILE_LIMIT = 4_000;
 export const DIGEST_FILE = "DIGEST.md";
 const DAILY_CONTEXT_LIMIT = 2_000;
 const DAILY_TRUNCATED = "[Earlier daily notes truncated]\n";
-const FILE_LIMIT = 64_000;
-const DAILY = /^\d{4}-\d{2}-\d{2}\.md$/;
+export const FILE_LIMIT = 64_000;
+export const DAILY = /^\d{4}-\d{2}-\d{2}\.md$/;
+/** How many recent daily notes the nightly memory jobs read. */
+export const DAILY_NOTES = 7;
+/** Deadline for one model call made by the nightly memory jobs. */
+export const MODEL_TIMEOUT = 120_000;
 const DIGEST_DIRECTORY = "digest";
 const DIGEST_DAILY = /^digest\/\d{4}-\d{2}-\d{2}\.md$/;
 
