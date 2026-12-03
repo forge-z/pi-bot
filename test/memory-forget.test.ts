@@ -112,3 +112,18 @@ test("/forget filters MEMORY.md, PROFILE.md and the current DIGEST.md", async (t
   assert.match(await f.read(DATED), /Reuniao com Alice/);
   assert.equal(f.memory.forget("coffee"), "No matching memory lines.");
 });
+
+test("/memory shows the profile with its size and limit after MEMORY.md", async (t) => {
+  const f = await fixture(t);
+  assert.equal(
+    f.memory.show(),
+    "- Prefers tea\n\nProfile (34 B of 3,9 KB):\n## Estilo\n- Mora em Lisboa\n- Curto",
+  );
+  await f.write("MEMORY.md", "");
+  assert.equal(
+    f.memory.show(),
+    "Memory is empty.\n\nProfile (34 B of 3,9 KB):\n## Estilo\n- Mora em Lisboa\n- Curto",
+  );
+  await f.write("PROFILE.md", "  \n");
+  assert.equal(f.memory.show(), "Memory is empty.");
+});

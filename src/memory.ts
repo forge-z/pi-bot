@@ -225,14 +225,23 @@ export class Memory {
     return memoryFilesStatus(this.files);
   }
 
+  /** /memory: MEMORY.md, then PROFILE.md with its size against the prompt limit. */
   show() {
+    let shown: string;
     try {
-      return (
-        this.files.read(MEMORY_FILE, MEMORY_LIMIT).trim() || "Memory is empty."
-      );
+      shown =
+        this.files.read(MEMORY_FILE, MEMORY_LIMIT).trim() || "Memory is empty.";
     } catch {
       return "Memory could not be read.";
     }
+    try {
+      const profile = this.files.read(PROFILE_FILE).trim();
+      if (profile)
+        shown += `\n\nProfile (${tamanho(Buffer.byteLength(profile))} of ${tamanho(PROFILE_LIMIT)}):\n${profile}`;
+    } catch {
+      shown += "\n\nProfile could not be read.";
+    }
+    return shown;
   }
 
   forget(text: string) {
