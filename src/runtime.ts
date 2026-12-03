@@ -2935,14 +2935,16 @@ export class Runtime {
     const quiet =
       source === "task" ||
       (source === "job" && !this.pendingJobs.userDispatched(requestId));
-    const goalRound = !!this.tasks.goalRunTask(conversationId, requestId);
+    // Only a task run carries a task_runs requestId, so other sources skip the query.
+    const goalRound =
+      source === "task" && !!this.tasks.goalRunTask(conversationId, requestId);
     if (quiet) {
       const chat = scheduledChat(this.store, conversationId, requestId);
       const known = chat ? recentChatLines(this.store, chat) : "";
       parts.push(
         known ? `${SCHEDULED_DELIVERY}\n\n${known}` : SCHEDULED_DELIVERY,
       );
-      if (source === "task" && goalRound) parts.push(GOAL_ROUND_CONTRACT);
+      if (goalRound) parts.push(GOAL_ROUND_CONTRACT);
     } else if (
       source === "system" &&
       this.systemDelivers(conversationId, requestId)
