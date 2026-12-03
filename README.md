@@ -95,7 +95,7 @@ See [chat commands and active turns](docs/durable-tasks.md#chat-commands-and-act
 
 Use **MCP platform** in setup to connect Executor, Composio, Upsy, or a self-hosted gateway.
 For a custom server list, set `MCP_CONFIG_FILE` or `MCP_SERVERS_JSON`. That list replaces the servers selected in setup.
-An entry in that list may set `mode` to `direct` or `deferred`. A deferred server keeps its tool schemas out of the prompt until the model loads them with `tool_search`; tools named in `alwaysLoad` stay offered. An entry without `mode` is deferred when its tool schemas outside `alwaysLoad` exceed `mcp_defer_above_bytes` in `config.yaml` (default `16000` bytes, `0` turns this off); otherwise it stays direct. An explicit `mode` is never overridden. Servers chosen in setup stay direct. The limit is read at startup.
+An entry in that list may set `mode` to `direct` or `deferred`. A deferred server keeps its tool schemas out of the prompt until the model loads them with `tool_search`; tools named in `alwaysLoad` stay offered. An entry without `mode` is deferred when its tool schemas outside `alwaysLoad` exceed `mcp_defer_above_bytes` in `config.yaml` (default `16000` bytes, `0` turns this off); otherwise it stays direct. An explicit `mode` is never overridden. Servers chosen in setup follow the same rule. The limit is read at startup.
 See [MCP configuration and sign-in](docs/mcp-uncertain.md#connect-mcp-servers) for credentials, server examples, and tool classification.
 
 ## Subagents
