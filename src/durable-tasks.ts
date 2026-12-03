@@ -37,6 +37,7 @@ import {
   type DurableTaskConfig,
 } from "./harness-config.js";
 import { logFailure } from "./log.js";
+import { suppressProactive } from "./proactivity.js";
 import { elapsedText, formatDayClock } from "./pending-jobs.js";
 import {
   settleFailureReason,
@@ -1406,7 +1407,13 @@ export class DurableTasks {
           task.attempts,
         );
         if (!row) return false;
-        const queued = !retry && this.queueTerminalNotice(row, runtime);
+        const queued =
+          !retry &&
+          this.queueTerminalNotice(
+            row,
+            runtime,
+            outcome.kind === "done" ? outcome.text : undefined,
+          );
         if (path && data) {
           writeArtifact(path, data);
           wroteArtifact = true;
@@ -1431,11 +1438,14 @@ export class DurableTasks {
   private queueTerminalNotice(
     task: DurableTask,
     runtime: Execution["runtime"],
+    answer?: string,
   ) {
     if (this.store.conversationDeleted(task.conversationId)) return false;
     const reviewing = task.state === "ready_for_review";
     const versionOrState = reviewing ? task.artifactVersion : task.state;
     const requestId = `durable-task-terminal:${hash(JSON.stringify([task.id, versionOrState]))}`;
+    // Nothing is recorded, so no later pass picks the notice up again.
+    if (suppressProactive(requestId, answer)) return false;
     const text = durableTaskTerminalNoticeText(task);
     const notice = this.store.run(
       "INSERT OR IGNORE INTO requests(conversationId,requestId,text,source,status) VALUES (?,?,?,'system','done')",

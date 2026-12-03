@@ -27,6 +27,7 @@ import {
 } from "./job-manifest.js";
 import { loadHarnessConfig } from "./harness-config.js";
 import { durableTaskJobPrefix } from "./durable-tasks.js";
+import { suppressProactive } from "./proactivity.js";
 
 const DURABLE_TASK_ORIGIN = "durable-task:";
 
@@ -1549,6 +1550,7 @@ export class PendingJobs {
 
   private async announce(conversationId: string, key: string, text: string) {
     if (this.app.store.conversationDeleted(conversationId)) return;
+    if (suppressProactive(key, text)) return;
     try {
       await this.app.submit(conversationId, key, text, "job");
     } catch {
@@ -2567,7 +2569,11 @@ export class PendingJobs {
           }\n${headline}`;
     const delivery = await this.submit(deliveryRow, prompt);
     const now = Date.now();
-    if (delivery === "sent" || delivery === "silent") {
+    if (
+      delivery === "sent" ||
+      delivery === "silent" ||
+      delivery === "suppressed"
+    ) {
       const finalOutcome =
         forcedOutcome ??
         (current.outcome === "expired"
@@ -2593,9 +2599,10 @@ export class PendingJobs {
           row.id,
         );
         const origin = current.origin_source;
+        // A suppressed announcement still hands the result to its task.
         if (
           closed.changes &&
-          delivery === "sent" &&
+          (delivery === "sent" || delivery === "suppressed") &&
           origin?.startsWith(DURABLE_TASK_ORIGIN)
         )
           this.app.durableTasks.receiveJobResult(
@@ -2646,17 +2653,17 @@ export class PendingJobs {
   private async submit(
     row: PendingJob,
     prompt: string | string[],
-  ): Promise<"sent" | "silent" | "failed"> {
+  ): Promise<"sent" | "silent" | "suppressed" | "failed"> {
     const conversationId = row.conversation_id;
     if (this.app.store.conversationDeleted(conversationId)) return "silent";
+    const text = Array.isArray(prompt)
+      ? prompt.filter(Boolean).join("\n")
+      : prompt;
+    // The row closes as delivered, so the next tick does not repeat it.
+    if (suppressProactive(this.dedupeFor(row), text)) return "suppressed";
     this.enterJobTurn(conversationId);
     try {
-      await this.app.submit(
-        conversationId,
-        this.dedupeFor(row),
-        Array.isArray(prompt) ? prompt.filter(Boolean).join("\n") : prompt,
-        "job",
-      );
+      await this.app.submit(conversationId, this.dedupeFor(row), text, "job");
       return "sent";
     } catch {
       this.leaveJobTurn(conversationId);

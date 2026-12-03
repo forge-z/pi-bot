@@ -16,6 +16,7 @@ import {
   PendingJobs,
 } from "../src/pending-jobs.js";
 import { buildReadInput } from "../src/job-manifest.js";
+import { PROACTIVE_SILENCE } from "../src/proactivity.js";
 import { isInputInvalid, programPayload } from "../src/executor-result.js";
 import type { Runtime } from "../src/runtime.js";
 
@@ -3465,4 +3466,33 @@ test("o mesmo run_id real não é inserido duas vezes e várias linhas sem id co
   } finally {
     await f.close();
   }
+});
+
+test("an announcement that is exactly NOTHING is not delivered; other text is", async (t) => {
+  const f = await fixture([]);
+  t.after(() => f.close());
+  const logged = t.mock.method(console, "info", () => {});
+  const announce = (key: string, text: string) =>
+    (
+      f.jobs as unknown as {
+        announce(id: string, key: string, text: string): Promise<void>;
+      }
+    ).announce("7", key, text);
+  await announce("job:1:state:running", PROACTIVE_SILENCE);
+  await announce("job:2:state:running", "  NOTHING\n");
+  assert.equal(f.submissions.length, 0, "NOTHING sends nothing");
+  assert.ok(
+    logged.mock.calls.some(
+      (call) =>
+        call.arguments[0] ===
+        "Pi-Agent: announcement suppressed by NOTHING (job:1:state:running)",
+    ),
+  );
+  await announce("job:3:state:running", "nothing");
+  await announce("job:4:state:running", "NOTHING to report");
+  assert.deepEqual(
+    f.submissions.map((row) => row.text),
+    ["nothing", "NOTHING to report"],
+    "only the exact, case-sensitive marker is silence",
+  );
 });

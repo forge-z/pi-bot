@@ -16,6 +16,7 @@ import { Runtime } from "../src/runtime.js";
 import { Telegram, type TelegramTransport } from "../src/telegram.js";
 import { parseGoalCommand } from "../src/goals.js";
 import { linkChat } from "./link-chat.js";
+import { PROACTIVE_SILENCE } from "../src/proactivity.js";
 
 /** Generic persistent goals: a kind='goal' task whose model round ends the
  * goal through goal_reached. Real Runtime, real SQLite, faux model, no network. */
@@ -994,6 +995,104 @@ test("a WhatsApp-gateway volume runs no goal rounds", async () => {
     f.respond([quiet()]);
     await f.round();
     assert.equal(f.goalRuns().length, 1, "the Telegram volume resumes");
+  } finally {
+    await f.close();
+  }
+});
+
+// ---- Silence marker ----------------------------------------------------------
+
+test("a goal round's NOTHING notify is neither held nor delivered, even when goal_reached follows", async () => {
+  const f = await fixture();
+  try {
+    await f.send(`/goal ${OBJECTIVE} a cada 2 horas`);
+    const transcripts: string[] = [];
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: PROACTIVE_SILENCE })),
+      (ctx: FauxContext) => {
+        transcripts.push(JSON.stringify(ctx.messages));
+        return quiet(PROACTIVE_SILENCE);
+      },
+    ]);
+    await f.round();
+    assert.match(transcripts[0]!, /nothing was held or sent/);
+    assert.equal(f.goalMessages().length, 0);
+    assert.equal(f.generic()[0]!.goalState, null, "still pending");
+
+    // A later round that reaches the goal holds nothing from the NOTHING call:
+    // only the standard message goes out.
+    f.forceDue();
+    const evidence = "relatorio-novembro.pdf no Drive às 10:02";
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: " NOTHING " })),
+      toolUse(fauxToolCall("goal_reached", { evidence })),
+      quiet("feito"),
+    ]);
+    await f.round();
+    const texts = f.goalMessages().map((message) => message.text);
+    assert.equal(texts.length, 1);
+    assert.match(texts[0]!, /Goal reached/);
+    assert.ok(!texts.some((text) => text.includes(PROACTIVE_SILENCE)));
+  } finally {
+    await f.close();
+  }
+});
+
+test("a cron notify of exactly NOTHING sends nothing; other text still goes out", async () => {
+  const f = await fixture();
+  try {
+    const task = await f.app.tasks.create({
+      title: "Aviso cron",
+      prompt: "Avise se algo mudou",
+      kind: "cron",
+      schedule: "0 9 * * *",
+      timezone: "UTC",
+      conversationId: f.topic,
+      delivery: "web_telegram",
+    });
+    const taskMessages = () =>
+      f.app.store.all<{ text: string }>(
+        `SELECT d.text FROM deliveries d
+         JOIN task_runs r ON substr(d.id,1,length(r.conversationId||':'||r.requestId||':notify'))=r.conversationId||':'||r.requestId||':notify'
+         WHERE r.taskId=? ORDER BY d.rowid`,
+        task.id,
+      );
+    f.forceDue(task.id);
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: PROACTIVE_SILENCE })),
+      quiet(PROACTIVE_SILENCE),
+    ]);
+    await f.round();
+    assert.equal(taskMessages().length, 0);
+
+    f.forceDue(task.id);
+    f.respond([
+      toolUse(fauxToolCall("notify", { text: "Mudou: novo arquivo." })),
+      quiet("ok"),
+    ]);
+    await f.round();
+    const texts = taskMessages().map((row) => row.text);
+    assert.equal(texts.length, 1);
+    assert.match(texts[0]!, /^Mudou: novo arquivo\./);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a reply to the owner's own message that is exactly NOTHING is still delivered", async () => {
+  const f = await fixture();
+  try {
+    f.respond([quiet(PROACTIVE_SILENCE)]);
+    await f.send("Responda só com a palavra NOTHING");
+    await f.settle();
+    const delivered = f.app.store.all<{ text: string }>(
+      "SELECT text FROM deliveries",
+    );
+    assert.deepEqual(
+      delivered.map((row) => row.text.trim()),
+      [PROACTIVE_SILENCE],
+      "the interactive turn is not silenced",
+    );
   } finally {
     await f.close();
   }

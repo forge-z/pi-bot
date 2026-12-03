@@ -35,6 +35,7 @@ import {
   type DurableTask,
 } from "../src/durable-tasks.js";
 import { loadHarnessConfig } from "../src/harness-config.js";
+import { PROACTIVE_SILENCE } from "../src/proactivity.js";
 import { ASSISTANT_POLICY, Runtime } from "../src/runtime.js";
 import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
@@ -4021,4 +4022,39 @@ test("a rejected task keeps an above-default maxTurns on its next attempt", asyn
   assert.equal(get().attempts, 2);
   assert.equal(faux.state.callCount, 1 + maxTurns + 1);
   assert.equal(get().budgetTurns, maxTurns);
+});
+
+test("a durable task whose answer is exactly NOTHING settles for review without any notice", async (t) => {
+  const { app } = await executionFixture(t, [
+    fauxAssistantMessage(` ${PROACTIVE_SILENCE}\n`),
+  ]);
+  try {
+    const origin = await app.create();
+    bindOrigin(app, origin);
+    const logged = t.mock.method(console, "info", () => {});
+    const task = app.durableTasks.create(origin, "Watch for a change");
+    await app.tasks.tick();
+    const get = () => app.durableTasks.get(origin, task.id)!;
+    await waitFor(() => assert.equal(get().state, "ready_for_review"));
+    assert.deepEqual(
+      app.store.all(
+        "SELECT requestId FROM requests WHERE conversationId=? AND requestId LIKE 'durable-task-terminal:%'",
+        origin,
+      ),
+      [],
+      "no notice is recorded for later",
+    );
+    assert.deepEqual(app.store.all("SELECT id FROM deliveries"), []);
+    assert.ok(
+      logged.mock.calls.some((call) =>
+        /^Pi-Agent: announcement suppressed by NOTHING \(durable-task-terminal:[0-9a-f]+\)$/.test(
+          String(call.arguments[0]),
+        ),
+      ),
+    );
+    await app.tasks.tick();
+    assert.deepEqual(app.store.all("SELECT id FROM deliveries"), []);
+  } finally {
+    await app.close();
+  }
 });

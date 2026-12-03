@@ -188,6 +188,7 @@ import {
   PROGRESS_RULE,
   type ProgressBudget,
 } from "./progress-note.js";
+import { suppressProactive } from "./proactivity.js";
 
 interface RequestTelegramRoute extends TelegramRoute {
   requestId: string;
@@ -1501,6 +1502,20 @@ export class Runtime {
                     output: [{ type: "text" as const, text: held.text }],
                   };
                 }
+                if (
+                  suppressProactive(
+                    `${conversationId}:${run.requestId}:notify:${String(api.callId)}`,
+                    args.text,
+                  )
+                )
+                  return {
+                    output: [
+                      {
+                        type: "text" as const,
+                        text: "NOTHING: nothing was sent.",
+                      },
+                    ],
+                  };
                 const error = queueNotify(
                   app!.store,
                   conversationId,
@@ -4119,8 +4134,16 @@ export class Runtime {
       };
     const key = `${conversationId}:${requestId}`;
     const held = this.goalHeld.get(key) ?? [];
-    const entry = { callId, text, ...(replyTo ? { replyTo } : {}) };
     const at = held.findIndex((message) => message.callId === callId);
+    // NOTHING is not held: a replay of this call drops its earlier copy too.
+    if (suppressProactive(`${key}:notify:${callId}`, text)) {
+      if (at >= 0) held.splice(at, 1);
+      return {
+        ok: true,
+        text: "NOTHING: nothing was held or sent.",
+      };
+    }
+    const entry = { callId, text, ...(replyTo ? { replyTo } : {}) };
     if (at >= 0) held[at] = entry;
     else held.push(entry);
     this.goalHeld.set(key, held);
