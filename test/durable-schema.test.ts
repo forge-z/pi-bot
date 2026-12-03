@@ -28,13 +28,15 @@ async function migrated() {
   };
 }
 
-test("Pi 1.4 migrates durable SQLite to schema 2 and purge accepts a sleeping task", async () => {
+test("Pi 1.8.0 migrates durable SQLite to schema 3 and purge accepts a sleeping task", async () => {
   const fixture = await migrated();
   try {
     const schema = await fixture.database.get<{ version: number }>(
       "SELECT version FROM durable_schema WHERE singleton=1",
     );
-    assert.equal(schema?.version, 2);
+    // Pi 1.4 introduced schema 2 (sleeping tasks); Pi 1.8.0 migrates to schema 3
+    // (task kinds, request IDs and document kinds/keys stored as plain text).
+    assert.equal(schema?.version, 3);
     assert.equal(schema?.version, CURRENT_SQLITE_SCHEMA_VERSION);
     await assertDurablePurgeSafe(fixture.database, IDLE_CONVERSATION);
 
