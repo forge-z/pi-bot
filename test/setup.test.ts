@@ -783,6 +783,21 @@ test("the image summary shows the resolved vision model", () => {
   );
 });
 
+test("the image summary inherits the stored chat endpoint", () => {
+  const summary = sectionSummary({
+    env: {},
+    setup: {
+      providerId: "deepseek",
+      baseUrl: "https://api.deepseek.com",
+      modelId: "deepseek-flash",
+      effort: "high",
+      vision: { modelId: "deepseek-flash" },
+    },
+    keys: { vision: "sk-chat" },
+  });
+  assert.equal(summary.image, "deepseek/deepseek-flash");
+});
+
 test("a stored model the provider no longer lists is flagged", () => {
   const summary = sectionSummary({
     env: {},

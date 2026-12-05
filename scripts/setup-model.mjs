@@ -977,7 +977,10 @@ function summaryOf(session) {
       vision:
         session.image.choice === "off" || session.image.choice === "text"
           ? undefined
-          : session.image.newKey || session.image.key,
+          : session.image.newKey ||
+            (session.image.sameAsText
+              ? session.text.newKey || session.text.apiKey
+              : session.image.key),
       audio: session.audio.off
         ? undefined
         : session.audio.newKey || session.audio.key,
@@ -2082,6 +2085,7 @@ async function imageMenu(readline, session) {
         console.log(error);
         continue;
       }
+      console.log(`Image model saved: ${functionLabel(selectionOf(session))}`);
       return;
     }
     if (action === "use-text") {

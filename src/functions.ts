@@ -65,7 +65,11 @@ export function resolveFunctions(
     visionModel && visionKey
       ? {
           modelId: visionModel,
-          baseUrl: visionUrl ?? chatUrl ?? "https://api.openai.com/v1",
+          baseUrl:
+            visionUrl ??
+            url(stored.baseUrl, "LLM_BASE_URL") ??
+            chatUrl ??
+            "https://api.openai.com/v1",
           apiKey: visionKey,
         }
       : undefined;

@@ -505,6 +505,46 @@ test(
 );
 
 test(
+  "Image model on the text endpoint is summarized as configured and confirms save",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    const record = {
+      providerId: "deepseek",
+      baseUrl: "https://api.deepseek.com",
+      modelId: "deepseek-flash",
+      effort: "high",
+      vision: { modelId: "deepseek-flash" },
+    };
+    const db = new DatabaseSync(join(dir, "app.sqlite"));
+    try {
+      writeStoredSetup(db, record, { chat: "sk-chat", vision: "sk-chat" });
+    } finally {
+      db.close();
+    }
+
+    try {
+      const initial = await runSetup(dir, [[main, "q"]]);
+      assert.match(
+        initial,
+        /3 - Image model\s+configured \(deepseek\/deepseek-flash\)/,
+      );
+
+      const saved = await runSetup(dir, [
+        [main, "3"],
+        [save, "1"],
+        ["Provider: ", "0"],
+        [save, "s"],
+        [main, "q"],
+      ]);
+      assert.match(saved, /Image model saved:/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "Executor OAuth setup requires an MCP URL rather than using the token environment",
   { skip: !hasPty },
   async () => {
