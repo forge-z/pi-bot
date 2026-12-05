@@ -147,6 +147,61 @@ test("describeImage posts a data URL and reads the answer", async () => {
   );
 });
 
+test("describeImage uses Gemini's OpenAI-compatible endpoint", async () => {
+  const urls: string[] = [];
+  const doFetch = (async (url: string) => {
+    urls.push(url);
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: "ok" } }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
+  const image = { data: "QUJD", mimeType: "image/jpeg" };
+  const describe = (baseUrl: string) =>
+    describeImage({ modelId: "m", baseUrl, apiKey: "k" }, image, {
+      fetch: doFetch,
+    });
+
+  await describe("https://generativelanguage.googleapis.com/v1beta");
+  assert.equal(
+    urls[0],
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  );
+
+  await describe("https://generativelanguage.googleapis.com/v1beta/openai");
+  assert.equal(
+    urls[1],
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  );
+
+  await describe("https://api.openai.com/v1");
+  assert.equal(urls[2], "https://api.openai.com/v1/chat/completions");
+
+  await describe("https://api.deepseek.com");
+  assert.equal(urls[3], "https://api.deepseek.com/chat/completions");
+});
+
+test("probeImageSupport uses Gemini's OpenAI-compatible endpoint", async () => {
+  const urls: string[] = [];
+  const doFetch = (async (url: string) => {
+    urls.push(url);
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof fetch;
+  const probe = await probeImageSupport(
+    {
+      modelId: "m",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiKey: "k",
+    },
+    { fetch: doFetch },
+  );
+  assert.equal(probe.verdict, "vision");
+  assert.equal(
+    urls[0],
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  );
+});
+
 test("transcribeAudio speaks both request shapes and rejects an empty answer", async () => {
   const sent: {
     url: string;
