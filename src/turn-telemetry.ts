@@ -10,7 +10,7 @@
  * module and its call sites (runtime monitorSubmission and beforeRequest,
  * McpCalls.execute, Store get/all/run and queueTelegram, Telegram deliverPending).
  */
-import type { Message } from "@earendil-works/pi-ai";
+import type { Message, Usage } from "@earendil-works/pi-ai";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   getCurrentSystemPrompt,
@@ -64,6 +64,13 @@ export interface McpCallEntry {
   waitMs: number;
   ok: boolean;
 }
+export interface TurnUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning?: number;
+}
 export interface TurnRecord {
   v: 1;
   turn: string;
@@ -74,6 +81,7 @@ export interface TurnRecord {
   firstQueuedMs: number | null;
   replyQueuedMs: number | null;
   requests: number;
+  usage: TurnUsage | null;
   systemPrompt: { bytes: number; tokens: number } | null;
   tools: { count: number; bytes: number; tokens: number } | null;
   mcpCatalogs: CatalogSize[];
@@ -102,6 +110,8 @@ export interface TurnRecord {
 }
 
 const ms = (value: number) => Math.round(value * 10) / 10;
+const tokenCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
 /** Ids and names only: anything else becomes `_`, and the length is capped. */
 const safe = (value: string, max: number) =>
   value.replace(/[^\w.:-]/g, "_").slice(0, max);
@@ -114,6 +124,8 @@ export class TurnCollector {
   private endedAt: number | undefined;
   private sqliteEnd: SqliteTotals | undefined;
   private requests = 0;
+  private usageTotals: TurnUsage | undefined;
+  private usageFailed = false;
   private prompt: PromptSize | undefined;
   private firstQueuedAt: number | undefined;
   private replyQueuedAt: number | undefined;
@@ -151,6 +163,57 @@ export class TurnCollector {
   request(size: PromptSize) {
     this.requests += 1;
     this.prompt = size;
+  }
+  usage(value: Usage) {
+    if (this.usageFailed) return;
+    let input: number;
+    let output: number;
+    let cacheRead: number;
+    let cacheWrite: number;
+    let reasoning: number | undefined;
+    try {
+      input = value.input;
+      output = value.output;
+      cacheRead = value.cacheRead;
+      cacheWrite = value.cacheWrite;
+      reasoning = value.reasoning;
+    } catch {
+      this.usageFailed = true;
+      return;
+    }
+    if (
+      !tokenCount(input) ||
+      !tokenCount(output) ||
+      !tokenCount(cacheRead) ||
+      !tokenCount(cacheWrite) ||
+      (reasoning !== undefined && !tokenCount(reasoning))
+    ) {
+      this.usageFailed = true;
+      return;
+    }
+    const current = this.usageTotals;
+    const totals: TurnUsage = {
+      input: (current?.input ?? 0) + input,
+      output: (current?.output ?? 0) + output,
+      cacheRead: (current?.cacheRead ?? 0) + cacheRead,
+      cacheWrite: (current?.cacheWrite ?? 0) + cacheWrite,
+    };
+    if (
+      reasoning !== undefined &&
+      (current === undefined || current.reasoning !== undefined)
+    )
+      totals.reasoning = (current?.reasoning ?? 0) + reasoning;
+    if (
+      !tokenCount(totals.input) ||
+      !tokenCount(totals.output) ||
+      !tokenCount(totals.cacheRead) ||
+      !tokenCount(totals.cacheWrite) ||
+      (totals.reasoning !== undefined && !tokenCount(totals.reasoning))
+    ) {
+      this.usageFailed = true;
+      return;
+    }
+    this.usageTotals = totals;
   }
   queued(
     at: number,
@@ -235,6 +298,8 @@ export class TurnCollector {
       firstQueuedMs: since(this.firstQueuedAt),
       replyQueuedMs: since(this.replyQueuedAt),
       requests: this.requests,
+      usage:
+        this.usageFailed || !this.usageTotals ? null : { ...this.usageTotals },
       systemPrompt: prompt
         ? { bytes: prompt.systemBytes, tokens: prompt.systemTokens }
         : null,
@@ -395,6 +460,10 @@ export class TurnTelemetry {
   }
   failed(key: string) {
     quiet(() => this.active.get(key)?.collector.fail());
+  }
+  /** Model usage reported by one assistant message of an open turn. */
+  usage(key: string, value: Usage) {
+    quiet(() => this.active.get(key)?.collector.usage(value));
   }
   /** The turn's monitor finished. `closing`: the application is shutting down. */
   end(key: string, closing = false) {

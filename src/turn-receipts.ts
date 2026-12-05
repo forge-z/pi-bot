@@ -13,6 +13,7 @@ import { redactSecretPatterns } from "./config.js";
 import { summarizeModelUsage } from "./conversation-usage.js";
 import { mcpTaskCallId } from "./mcp-calls.js";
 import type { Store } from "./store.js";
+import { turnTelemetry } from "./turn-telemetry.js";
 
 interface ToolReceipt {
   name: string;
@@ -103,6 +104,9 @@ export class TurnReceipts {
 
     const recorded = new Map<string, ToolReceipt>();
     const usages: Usage[] = [];
+    const telemetryKey = settled.requestId
+      ? `${conversationId}:${settled.requestId}`
+      : undefined;
     const approvals = { requested: 0, remembered: 0 };
     let searches = 0;
     const hasMcp = this.store.get(
@@ -207,7 +211,11 @@ export class TurnReceipts {
           if (String(entry.conversationId) !== conversationId) return true;
           for (const message of entry.model ?? []) {
             if (message.role === "assistant") {
-              if (message.usage) usages.push(message.usage);
+              if (message.usage) {
+                usages.push(message.usage);
+                if (telemetryKey)
+                  turnTelemetry.usage(telemetryKey, message.usage);
+              }
               if (settled.status === "done" && entry.id === settled.answer)
                 for (const part of message.content)
                   if (part.type === "toolCall") finalCalls.add(part.id);
