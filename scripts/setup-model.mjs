@@ -726,6 +726,18 @@ function functionKeys(functions, apiKey) {
 }
 
 function commitSubscription(entry, effort, functions, fallbackKey) {
+  const visionKey =
+    resolved.visionKey || operatorSecret(process.env, "VISION_API_KEY") || "";
+  // So exige visao quando existe um backend de visao pedido: a assinatura nao
+  // tem chave para emprestar, entao sem VISION_API_KEY ele nao pode ser gravado.
+  if (functions.vision && resolved.chatVision !== true && !visionKey)
+    fail(
+      "A subscription sign-in lends no key for vision: set VISION_API_KEY or choose a provider with a key.",
+    );
+  const subscriptionFunctions =
+    resolved.chatVision === true
+      ? { ...functions, vision: undefined }
+      : functions;
   const provider = resolved.piProviderId;
   const settings = { provider, modelId: entry.id, effort };
   const registered = models.getProvider(provider);
@@ -735,14 +747,18 @@ function commitSubscription(entry, effort, functions, fallbackKey) {
     modelId: entry.id,
     effort,
     authMode: "chatgpt",
-    ...(functions.fallbackModel
-      ? { fallbackModel: functions.fallbackModel }
+    ...(subscriptionFunctions.fallbackModel
+      ? { fallbackModel: subscriptionFunctions.fallbackModel }
       : {}),
     ...(resolved.chatVision === undefined
       ? {}
       : { chatVision: resolved.chatVision }),
-    ...(functions.vision ? { vision: functions.vision } : {}),
-    ...(functions.audio ? { audio: audioFields(functions.audio) } : {}),
+    ...(subscriptionFunctions.vision
+      ? { vision: subscriptionFunctions.vision }
+      : {}),
+    ...(subscriptionFunctions.audio
+      ? { audio: audioFields(subscriptionFunctions.audio) }
+      : {}),
   };
   if (options.dryRun) {
     console.log(
@@ -754,7 +770,7 @@ function commitSubscription(entry, effort, functions, fallbackKey) {
   writeStoredSetup(
     db,
     record,
-    { ...functionKeys(functions), fallback: fallbackKey },
+    { ...functionKeys(subscriptionFunctions), fallback: fallbackKey },
     MODE,
   );
   writeChatgptAuthMode(new Store(dir));
@@ -880,6 +896,7 @@ function loadSession() {
   const keys = readBackendKeys();
   const record = stored.record;
   let vision = functions.vision ? { ...functions.vision } : undefined;
+  let unusableVision;
   if (
     record &&
     vision?.modelId &&
@@ -891,6 +908,10 @@ function loadSession() {
     console.log(
       `Image model ${vision.modelId} does not belong to ${record.providerId}. It will not be used.`,
     );
+    unusableVision = {
+      modelId: vision.modelId,
+      providerId: record.providerId,
+    };
     vision = undefined;
   }
   const choice = record ? resolveSetupChoice(record.providerId) : undefined;
@@ -922,6 +943,7 @@ function loadSession() {
     image: {
       choice: undefined,
       vision,
+      unusableVision,
       key: keys.vision,
       newKey: undefined,
       sameAsText: !vision?.baseUrl,
@@ -1178,7 +1200,14 @@ async function persistSetup(readline, session) {
     ? ""
     : session.audio.newKey || session.audio.key || "";
   commit(entry, effort, selectionOf(session), text.fallbackKey);
-  if (!options.dryRun) text.fallbackModel = currentFunctions().fallbackModel;
+  if (!options.dryRun) {
+    if (resolved.mode === "subscription" && resolved.chatVision === true) {
+      session.image.choice = "text";
+      session.image.vision = undefined;
+      session.image.unusableVision = undefined;
+    }
+    text.fallbackModel = currentFunctions().fallbackModel;
+  }
   text.fallbackKey = undefined;
   return "";
 }
@@ -1845,6 +1874,7 @@ async function pickImageProvider(readline, session, draft) {
       );
     draft.choice = "separate";
     draft.sameAsText = true;
+    draft.unusableVision = undefined;
     draft.vision = { modelId: plan.modelId || "" };
     draft.listed = imageModels;
     draft.newKey = undefined;
@@ -1884,6 +1914,7 @@ async function pickImageProvider(readline, session, draft) {
   }
   draft.choice = "separate";
   draft.sameAsText = same;
+  draft.unusableVision = undefined;
   const imageModels = modelsForSection(
     await discoverModels({
       providerId: officialIdForUrl(base),
@@ -2027,12 +2058,17 @@ async function imageMenu(readline, session) {
     draft.choice = "separate";
   else if (sees && draft.choice !== "separate") draft.choice = "text";
   for (;;) {
+    const rejected = draft.vision?.modelId ? undefined : draft.unusableVision;
+    const imageLabel = rejected
+      ? `${rejected.modelId} (not usable: does not belong to ${rejected.providerId})`
+      : draft.vision?.modelId || "not set";
     console.log("\nImage model");
     if (sees && draft.choice !== "separate") {
       console.log(`Text model ${session.text.modelId} accepts images.`);
       console.log(
         "Image input uses that model. No separate image model is required.",
       );
+      if (rejected) console.log(`Image model: ${imageLabel}`);
       console.log("1 - Use the text model");
       console.log("2 - Choose a separate image model");
       console.log("t - Test");
@@ -2046,7 +2082,7 @@ async function imageMenu(readline, session) {
         console.log(
           "Choose an image provider, then a model from that provider.",
         );
-      console.log(`Image model: ${draft.vision?.modelId || "not set"}`);
+      console.log(`Image model: ${imageLabel}`);
       if (sees) console.log("text - Use the text model");
       console.log("1 - Provider");
       console.log("2 - Model");
@@ -2087,10 +2123,12 @@ async function imageMenu(readline, session) {
     if (action === "use-text") {
       draft.choice = "text";
       draft.vision = undefined;
+      draft.unusableVision = undefined;
       console.log(`Image model: ${session.text.modelId} (the text model).`);
     } else if (action === "disable") {
       draft.choice = "off";
       draft.vision = undefined;
+      draft.unusableVision = undefined;
       console.log("Image model disabled.");
     } else if (action === "separate" || action === "provider")
       await pickImageProvider(readline, session, draft);

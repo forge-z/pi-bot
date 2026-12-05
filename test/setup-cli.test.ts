@@ -88,6 +88,157 @@ function runSetup(dir: string, steps: readonly SetupStep[], env = {}) {
   });
 }
 
+function seedSubscriptionSetup(
+  dir: string,
+  input: {
+    chatVision: boolean;
+    vision?: { modelId: string; baseUrl?: string };
+    visionKey?: string;
+  },
+) {
+  const db = new DatabaseSync(join(dir, "app.sqlite"));
+  try {
+    writeStoredSetup(
+      db,
+      {
+        providerId: "openai-codex",
+        baseUrl: "https://chatgpt.com/backend-api",
+        modelId: "gpt-5.6-luna",
+        effort: "high",
+        authMode: "chatgpt",
+        chatVision: input.chatVision,
+        ...(input.vision ? { vision: input.vision } : {}),
+      },
+      { ...(input.visionKey ? { vision: input.visionKey } : {}) },
+    );
+    db.prepare("INSERT INTO credentials VALUES (?,?)").run(
+      "openai-codex",
+      JSON.stringify({
+        type: "oauth",
+        access: "token",
+        refresh: "refresh",
+        expires: Date.now() + 3_600_000,
+        accountId: "acct",
+      }),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function readCredential(dir: string, provider: string) {
+  const db = new DatabaseSync(join(dir, "app.sqlite"), { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT value FROM credentials WHERE provider=?")
+      .get(provider) as { value?: string } | undefined;
+  } finally {
+    db.close();
+  }
+}
+
+test(
+  "Subscription save with an image-capable text model drops separate vision",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    try {
+      seedSubscriptionSetup(dir, {
+        chatVision: true,
+        vision: { modelId: "gpt-4.1-mini" },
+        visionKey: "fixture-vision-key",
+      });
+      const output = await runSetup(dir, [
+        [main, "2"],
+        [save, "s"],
+        [main, "q"],
+      ]);
+      assert.match(output, /3 - Image model\s+configured \(text model\)/);
+      assert.equal(readStoredSetup(dir).record?.vision, undefined);
+      assert.equal(readCredential(dir, "llm-vision"), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Subscription save with a text-only model and no vision key refuses to write",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    const record = {
+      providerId: "openai-codex",
+      baseUrl: "https://chatgpt.com/backend-api",
+      modelId: "gpt-5.6-luna",
+      effort: "high",
+      authMode: "chatgpt" as const,
+      chatVision: false,
+      vision: { modelId: "gpt-4.1-mini" },
+    };
+    try {
+      seedSubscriptionSetup(dir, {
+        chatVision: false,
+        vision: record.vision,
+      });
+      await assert.rejects(
+        runSetup(dir, [
+          [main, "2"],
+          [save, "s"],
+        ]),
+        (error: unknown) =>
+          error instanceof Error &&
+          error.message.includes(
+            "A subscription sign-in lends no key for vision: set VISION_API_KEY or choose a provider with a key.",
+          ),
+      );
+      assert.deepEqual(readStoredSetup(dir).record, record);
+      assert.equal(readCredential(dir, "llm-vision"), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Image submenu keeps a rejected foreign model visible as not usable",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    const db = new DatabaseSync(join(dir, "app.sqlite"));
+    try {
+      writeStoredSetup(
+        db,
+        {
+          providerId: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          modelId: "deepseek-flash",
+          effort: "off",
+          chatVision: false,
+          vision: { modelId: "gemini-2.5-flash" },
+        },
+        { chat: "fixture-chat-key" },
+      );
+    } finally {
+      db.close();
+    }
+    try {
+      const output = await runSetup(dir, [
+        [main, "3"],
+        [save, "b"],
+        [main, "q"],
+      ]);
+      assert.match(
+        output,
+        /Image model: gemini-2\.5-flash \(not usable: does not belong to deepseek\)/,
+      );
+      assert.doesNotMatch(output, /Image model: not set/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test(
   "MCP Save and back exits an untouched menu without recording a platform choice",
   { skip: !hasPty },
