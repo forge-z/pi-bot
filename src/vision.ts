@@ -14,6 +14,22 @@ const PROMPT = [
   "tables, charts, or error messages. Do not invent anything that is not visible.",
 ].join(" ");
 
+export function openAiCompatibleBaseUrl(baseUrl: string): string {
+  const withoutTrailingSlash = baseUrl.replace(/\/+$/, "");
+  let url: URL;
+  try {
+    url = new URL(withoutTrailingSlash);
+  } catch {
+    return withoutTrailingSlash;
+  }
+  if (
+    url.hostname === "generativelanguage.googleapis.com" &&
+    !url.pathname.endsWith("/openai")
+  )
+    return "https://generativelanguage.googleapis.com/v1beta/openai";
+  return withoutTrailingSlash;
+}
+
 /**
  * Turns an image into text with a separate model, for a main model that cannot see.
  * OpenAI-compatible `chat/completions` with a `data:` URL: the widest shape across
@@ -29,7 +45,8 @@ export async function describeImage(
   } = {},
 ): Promise<string> {
   const doFetch = options.fetch ?? fetch;
-  const response = await doFetch(`${config.baseUrl}/chat/completions`, {
+  const baseUrl = openAiCompatibleBaseUrl(config.baseUrl);
+  const response = await doFetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${config.apiKey}`,
@@ -159,6 +176,7 @@ export async function probeImageSupport(
   options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<{ verdict: ImageSupport; detail?: string }> {
   const doFetch = options.fetch ?? fetch;
+  const baseUrl = openAiCompatibleBaseUrl(config.baseUrl);
   const send = async (withImage: boolean) => {
     const content = withImage
       ? [
@@ -169,7 +187,7 @@ export async function probeImageSupport(
           },
         ]
       : "ok";
-    const response = await doFetch(`${config.baseUrl}/chat/completions`, {
+    const response = await doFetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${config.apiKey}`,
