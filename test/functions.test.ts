@@ -342,3 +342,18 @@ test("the setup record carries the backend endpoints, not only the models", () =
   assert.equal(resolved.audio?.baseUrl, "https://api.openai.com/v1");
   assert.equal(resolved.audio?.apiKey, "o-key");
 });
+
+test("vision without its own URL inherits the stored chat endpoint", () => {
+  const resolved = resolveFunctions(
+    {},
+    {
+      providerId: "deepseek",
+      baseUrl: "https://api.deepseek.com",
+      modelId: "deepseek-flash",
+      effort: "high",
+      vision: { modelId: "deepseek-flash" },
+    },
+    { vision: "sk-chat" },
+  );
+  assert.equal(resolved.vision?.baseUrl, "https://api.deepseek.com");
+});
