@@ -117,6 +117,8 @@ test("the collector aggregates a known sequence, caps the MCP call list and coun
     firstQueuedMs: 100,
     replyQueuedMs: 500,
     requests: 2,
+    // Campo aditivo: o turno deste teste nao recebeu usage de mensagem.
+    usage: null,
     systemPrompt: { bytes: 420, tokens: 105 },
     tools: { count: 3, bytes: 900, tokens: 225 },
     mcpCatalogs: [
