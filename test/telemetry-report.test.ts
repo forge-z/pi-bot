@@ -34,6 +34,8 @@ function turnRecord(
   const totalMs = overrides.totalMs ?? 100;
   const mcpMs = overrides.mcpMs ?? 10;
   return {
+    loop: null,
+    cpuMs: null,
     v: 1,
     turn: overrides.turn ?? "turn-test",
     source: "test",

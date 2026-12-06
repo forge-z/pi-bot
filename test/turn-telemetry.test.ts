@@ -107,7 +107,17 @@ test("the collector aggregates a known sequence, caps the MCP call list and coun
     (sum, ms) => sum + ms,
     0,
   );
-  assert.deepEqual(collector.record(), {
+  const record = collector.record();
+  // Campos medidos variam por execucao: sanidade neles, igualdade estrita no resto.
+  assert.ok(
+    record.loop === null || (record.loop.p95Ms >= 0 && record.loop.maxMs >= 0),
+  );
+  assert.ok(record.cpuMs === null || record.cpuMs >= 0);
+  // deepEqual conta chave extra: tira as medidas antes de comparar o resto.
+  const resto: Partial<typeof record> = { ...record };
+  delete resto.loop;
+  delete resto.cpuMs;
+  assert.deepEqual(resto, {
     v: 1,
     turn: "7:req-1",
     source: "telegram",

@@ -19,6 +19,7 @@ import {
   toToolDeclaration,
 } from "@earendil-works/pi-ai/utils/transcript";
 import { logMetric } from "./log.js";
+import { loopLag, startLoopLag } from "./loop-lag.js";
 import { appendTurnRecord } from "./telemetry-log.js";
 
 /** The one switch. False: no turn is tracked and every hook returns at once. */
@@ -81,6 +82,10 @@ export interface TurnRecord {
   aborted: boolean;
   totalMs: number;
   firstQueuedMs: number | null;
+  /** Event loop lag seen by the process; null when the sampler is off. */
+  loop: { p95Ms: number; maxMs: number } | null;
+  /** CPU (user + system) spent while the turn was open. */
+  cpuMs: number | null;
   replyQueuedMs: number | null;
   requests: number;
   usage: TurnUsage | null;
@@ -131,6 +136,7 @@ export class TurnCollector {
   private prompt: PromptSize | undefined;
   private firstQueuedAt: number | undefined;
   private replyQueuedAt: number | undefined;
+  private readonly cpuStart = process.cpuUsage();
   private readonly calls: McpCallEntry[] = [];
   private callCount = 0;
   private callErrors = 0;
@@ -300,6 +306,8 @@ export class TurnCollector {
       firstQueuedMs: since(this.firstQueuedAt),
       replyQueuedMs: since(this.replyQueuedAt),
       requests: this.requests,
+      loop: loopLag(),
+      cpuMs: cpuSince(this.cpuStart),
       usage:
         this.usageFailed || !this.usageTotals ? null : { ...this.usageTotals },
       systemPrompt: prompt
@@ -443,6 +451,7 @@ export class TurnTelemetry {
       sink?: (record: TurnRecord) => void;
     } = {},
   ) {
+    startLoopLag();
     this.now = options.now ?? (() => performance.now());
     this.sink =
       options.sink ??
@@ -627,3 +636,9 @@ export class TurnTelemetry {
 
 /** The process-wide instance the runtime, store, MCP queue and Telegram sender report to. */
 export const turnTelemetry = new TurnTelemetry();
+
+function cpuSince(start: NodeJS.CpuUsage): number | null {
+  const delta = process.cpuUsage(start);
+  const total = (delta.user + delta.system) / 1000;
+  return Number.isFinite(total) ? Math.round(total * 10) / 10 : null;
+}
