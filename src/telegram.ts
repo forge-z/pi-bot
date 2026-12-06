@@ -26,6 +26,7 @@ import {
 } from "./telegram-typing.js";
 import { logDebug, logFailure } from "./log.js";
 import { turnTelemetry } from "./turn-telemetry.js";
+import { commandTelemetry } from "./telemetry-log.js";
 import { ReactionAck } from "./reaction-ack.js";
 import { loadHarnessConfig } from "./harness-config.js";
 import { MAX_TEXT } from "./limits.js";
@@ -515,6 +516,7 @@ const CLEAN_HELP = [
   "/queue <message> — with a turn running, the message waits and is answered in its own turn; otherwise it is sent as a normal message",
   "/status — status, including tokens and cost",
   "/receipt [n] — turn receipt",
+  "/telemetria [horas] — turn telemetry summary",
   "/job — the latest async job in this topic: state, elapsed time, PR or error, from what the poller stored; it says so when no fresh check has arrived",
   "/proactivity on|off — let routines, tasks, goals and jobs message this topic, or keep them silent until on",
   "/approvals — reads that are always allowed",
@@ -1518,6 +1520,14 @@ export class Telegram {
             id,
             { source: "telegram", ...owner },
             text.slice("/receipt".length).trim(),
+          ),
+        );
+      } else if (command === "telemetria") {
+        this.app.commands.authorize(id, { source: "telegram", ...owner });
+        reply(
+          commandTelemetry(
+            this.app.options.dir,
+            text.slice("/telemetria".length).trim(),
           ),
         );
       } else if (command === "approvals" && text === "/approvals") {

@@ -38,6 +38,7 @@ export const cleanCommands = [
   { command: "forget", description: "Remove matching memory lines" },
   { command: "status", description: "Model, usage, MCPs, run, and version" },
   { command: "receipt", description: "Show the turn receipt" },
+  { command: "telemetria", description: "Show turn telemetry" },
   { command: "approvals", description: "Reads that are always allowed" },
   { command: "revoke", description: "Remove an always-allowed read" },
   { command: "help", description: "Help" },

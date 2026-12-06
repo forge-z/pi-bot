@@ -12,12 +12,14 @@
  */
 import type { Message, Usage } from "@earendil-works/pi-ai";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { resolve } from "node:path";
 import {
   getCurrentSystemPrompt,
   getCurrentTools,
   toToolDeclaration,
 } from "@earendil-works/pi-ai/utils/transcript";
 import { logMetric } from "./log.js";
+import { appendTurnRecord } from "./telemetry-log.js";
 
 /** The one switch. False: no turn is tracked and every hook returns at once. */
 export const TURN_TELEMETRY_ENABLED = true;
@@ -443,7 +445,14 @@ export class TurnTelemetry {
   ) {
     this.now = options.now ?? (() => performance.now());
     this.sink =
-      options.sink ?? ((record) => logMetric(TURN_TELEMETRY_LINE, record));
+      options.sink ??
+      ((record) => {
+        logMetric(TURN_TELEMETRY_LINE, record);
+        appendTurnRecord(
+          resolve((process.env.DATA_DIR ?? "data").trim() || "data"),
+          record,
+        );
+      });
   }
   clock() {
     return this.now();
