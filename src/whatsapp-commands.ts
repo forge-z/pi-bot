@@ -25,12 +25,14 @@ import type { Runtime } from "./runtime.js";
 import { SettingsError } from "./settings.js";
 import { queueWhatsApp } from "./store.js";
 import { TaskError } from "./tasks.js";
+import { commandTelemetry } from "./telemetry-log.js";
 
 const MENU_CAP = 30;
 
 const HELP = [
   "/status — status, tokens and cost",
   "/receipt [n] — turn receipt",
+  "/telemetria [horas] — turn telemetry summary",
   "/job — the latest async job in this chat: state, elapsed, PR or error, from what the poller stored; it says so when no fresh check has arrived",
   "/proactivity on|off — let routines, tasks, goals and jobs message this chat, or keep them silent until on",
   "/approvals — reads that are always allowed",
@@ -275,6 +277,7 @@ async function runCommand(
     name === "thinking" ||
     name === "forget" ||
     name === "receipt" ||
+    name === "telemetria" ||
     name === "revoke" ||
     name === "proactivity";
   if (name && args && !takesArgs) {
@@ -300,6 +303,16 @@ async function runCommand(
       message,
       conversationId,
       commandReceipt(app, conversationId, access, args),
+    );
+    return;
+  }
+  if (name === "telemetria") {
+    app.commands.authorize(conversationId, access);
+    reply(
+      app,
+      message,
+      conversationId,
+      commandTelemetry(app.options.dir, args),
     );
     return;
   }
