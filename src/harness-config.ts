@@ -102,6 +102,8 @@ export interface HarnessConfig {
   memory: MemoryConfig;
   /** `whatsapp.attachment_urls`: hosts the bot may download an MCP attachment from. */
   whatsappAttachmentUrls: AttachmentUrlPolicy;
+  /** `whatsapp_agent`: the WhatsApp Agent Platform channel. Off unless the file turns it on. */
+  whatsappAgent: WhatsAppAgentConfig;
   /**
    * Wall clock budget for one interactive turn, from
    * `interactive_turn_budget_seconds`. Scheduled runs and job delivery are
@@ -164,6 +166,39 @@ const ATTACHMENT_URL_DEFAULTS: AttachmentUrlPolicy = {
   maxBytes: 16 * 1024 * 1024,
 };
 
+/**
+ * WhatsApp Agent Platform channel (docs/whatsapp-agent.md). These chats are
+ * not end-to-end encrypted. Read at startup; a change needs a restart.
+ */
+export interface WhatsAppAgentConfig {
+  enabled: boolean;
+  /** Name of the env var (or `<name>_FILE`) that holds the agent API key. */
+  tokenEnv: string;
+  /** `user:<opaque id>` senders admitted. Empty pairs with the first sender. */
+  allowedUsers: string[];
+  /** Mark each admitted message read and show typing. Spends the status budget. */
+  readReceipts: boolean;
+  /** Long-call status lines and the `progress` tool. Each spends a send. */
+  progressMessages: boolean;
+  /** Resend after a 500, a dropped connection or a timeout. Can duplicate. */
+  retryAmbiguousSends: boolean;
+  /** Retries of a 429/503 send before the row waits for a later flush. */
+  sendRetries: number;
+  /** Inbound and outbound file cap. Images stay at 5 MB, stickers at 500 KB. */
+  maxMediaBytes: number;
+}
+
+export const WHATSAPP_AGENT_DEFAULTS: WhatsAppAgentConfig = {
+  enabled: false,
+  tokenEnv: "WA_AGENT_TOKEN",
+  allowedUsers: [],
+  readReceipts: true,
+  progressMessages: false,
+  retryAmbiguousSends: false,
+  sendRetries: 3,
+  maxMediaBytes: 16 * 1024 * 1024,
+};
+
 const EMPTY: HarnessConfig = {
   mcpServers: {},
   asyncJobs: [],
@@ -175,6 +210,7 @@ const EMPTY: HarnessConfig = {
   subagents: SUBAGENT_DEFAULTS,
   memory: { enabled: true },
   whatsappAttachmentUrls: ATTACHMENT_URL_DEFAULTS,
+  whatsappAgent: WHATSAPP_AGENT_DEFAULTS,
   interactiveTurnBudgetMs: DEFAULT_INTERACTIVE_BUDGET_MS,
   durableTasks: DURABLE_TASK_DEFAULTS,
   mcpDeferAboveBytes: MCP_DEFER_ABOVE_BYTES,
@@ -527,6 +563,7 @@ function configFrom(
     whatsappAttachmentUrls: attachmentUrlsFrom(
       isRecord(raw.whatsapp) ? raw.whatsapp.attachment_urls : undefined,
     ),
+    whatsappAgent: whatsappAgentFrom(raw.whatsapp_agent),
     interactiveTurnBudgetMs: interactiveBudgetFrom(
       raw.interactive_turn_budget_seconds,
     ),
@@ -554,6 +591,89 @@ function interactiveBudgetFrom(value: unknown) {
       "Pi-Agent: interactive_turn_budget_seconds is invalid. Using the default.",
     );
   return seconds ? seconds * 1000 : DEFAULT_INTERACTIVE_BUDGET_MS;
+}
+
+/** Agent Platform sender ids are `user:` plus an opaque id. */
+const AGENT_USER_ID = /^user:[^\s:]{1,200}$/;
+
+/**
+ * `whatsapp_agent`. One invalid field is logged and keeps its default. An
+ * invalid `enabled` keeps the channel off.
+ */
+export function whatsappAgentFrom(value: unknown): WhatsAppAgentConfig {
+  const defaults = WHATSAPP_AGENT_DEFAULTS;
+  if (value === undefined || value === null) return defaults;
+  if (!isRecord(value)) {
+    console.error("Pi-Agent: whatsapp_agent must be a map. Channel off.");
+    return defaults;
+  }
+  const flag = (key: string, fallback: boolean) => {
+    const item = value[key];
+    if (item === undefined || item === null) return fallback;
+    if (typeof item === "boolean") return item;
+    console.error(
+      `Pi-Agent: whatsapp_agent.${key} must be true or false. Using the default.`,
+    );
+    return fallback;
+  };
+  let tokenEnv = defaults.tokenEnv;
+  if (value.token_env !== undefined && value.token_env !== null) {
+    if (
+      typeof value.token_env === "string" &&
+      /^[A-Z_][A-Z0-9_]{0,63}$/.test(value.token_env.trim())
+    )
+      tokenEnv = value.token_env.trim();
+    else
+      console.error(
+        "Pi-Agent: whatsapp_agent.token_env must be an environment variable name. Using WA_AGENT_TOKEN.",
+      );
+  }
+  const users = stringList(value.allowed_users).map((id) => id.trim());
+  const allowedUsers = users.filter((id) => AGENT_USER_ID.test(id));
+  if (
+    allowedUsers.length !== users.length ||
+    (value.allowed_users != null && !Array.isArray(value.allowed_users))
+  )
+    console.error(
+      "Pi-Agent: whatsapp_agent.allowed_users takes user:<id> entries. Invalid entries are ignored.",
+    );
+  let sendRetries = defaults.sendRetries;
+  if (value.send_retries !== undefined && value.send_retries !== null) {
+    if (
+      typeof value.send_retries === "number" &&
+      Number.isInteger(value.send_retries) &&
+      value.send_retries >= 0 &&
+      value.send_retries <= 10
+    )
+      sendRetries = value.send_retries;
+    else
+      console.error(
+        "Pi-Agent: whatsapp_agent.send_retries must be 0 to 10. Using the default.",
+      );
+  }
+  let maxMediaBytes = defaults.maxMediaBytes;
+  if (value.max_media_mb !== undefined && value.max_media_mb !== null) {
+    const mb = positiveNumber(value.max_media_mb);
+    if (mb !== undefined && mb <= 16)
+      maxMediaBytes = Math.floor(mb * 1024 * 1024);
+    else
+      console.error(
+        "Pi-Agent: whatsapp_agent.max_media_mb must be above 0 and at most 16. Using the default.",
+      );
+  }
+  return {
+    enabled: flag("enabled", false),
+    tokenEnv,
+    allowedUsers: [...new Set(allowedUsers)],
+    readReceipts: flag("read_receipts", defaults.readReceipts),
+    progressMessages: flag("progress_messages", defaults.progressMessages),
+    retryAmbiguousSends: flag(
+      "retry_ambiguous_sends",
+      defaults.retryAmbiguousSends,
+    ),
+    sendRetries,
+    maxMediaBytes,
+  };
 }
 
 function attachmentUrlsFrom(value: unknown): AttachmentUrlPolicy {

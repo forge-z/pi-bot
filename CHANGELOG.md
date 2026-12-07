@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional WhatsApp Agent Platform channel (`whatsapp_agent` in `config.yaml`, off by default): WhatsApp's official third-party agent API over HTTP long polling, with the key in `WA_AGENT_TOKEN`. It keeps a durable cursor in `$DATA_DIR/whatsapp-agent/state.json`, paces sends, read receipts, polls and media calls under the platform's per-minute budgets, retries only refusals (429/503) unless `retry_ambiguous_sends` is set, verifies inbound media digests, and stops with a clear log on an invalid or rotated key. These chats are not end-to-end encrypted. See [docs/whatsapp-agent.md](docs/whatsapp-agent.md). The WhatsApp (Baileys) and Telegram gateways are unchanged.
+
 - The native `weather` tool provides current conditions and up to 16 days of forecasts from Open-Meteo. It uses the free non-commercial API and can be turned off in the **Web search** setup menu.
 - `/goal` accepts natural-language requests as a deterministic fallback (no LLM at runtime), e.g. `acompanhe https://github.com/forge-z/pi-bot/pulls a cada 1 hora ate a PR #66 ser publicada.` — one PR, one interval, optional check cap; conflicting PR numbers or repositories are refused. The structured `/goal pr owner/repo#N <min> <max>` form is unchanged.
 - `/goal check <number>` reads one goal right now and answers in one line, without counting an attempt or changing its schedule.

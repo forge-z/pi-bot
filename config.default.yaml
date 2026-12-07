@@ -323,6 +323,43 @@ whatsapp:
     timeout_seconds: 20
     max_mb: 16
 
+# WhatsApp Agent Platform (docs/whatsapp-agent.md): the official third-party
+# agent API, as a channel separate from the WhatsApp Web (Baileys) gateway
+# above. Off by default. When enabled it is the phone gateway this process
+# runs; Telegram and the Baileys session on the volume are left as they are.
+#
+# NOT END-TO-END ENCRYPTED. Messages in an agent chat pass through Meta and are
+# processed by the model provider. Do not use this channel for anything that
+# requires end-to-end encryption. The platform only lets the agent talk to its
+# creator: no groups, no other chats.
+#
+# The API key comes from WhatsApp > Settings > Agents > (your agent) > Chat
+# info > API key. Put it in the environment variable named by token_env (or
+# <token_env>_FILE), never in this file. Rotating the key in WhatsApp
+# invalidates the old one at once; the channel then stops and logs what to do.
+# Read at startup; a change needs a restart.
+whatsapp_agent:
+  enabled: false
+  token_env: WA_AGENT_TOKEN
+  # user:<id> senders admitted. Empty pairs with the first sender after the
+  # channel starts (the platform only delivers the creator's messages) and
+  # keeps that id in $DATA_DIR/whatsapp-agent/state.json.
+  allowed_users: []
+  # Mark each admitted message read and show typing (12 status calls/min).
+  read_receipts: true
+  # Long-call status lines and the model's progress notes. Each one spends one
+  # of the 12 sends a minute, so they are off.
+  progress_messages: false
+  # A 429 or 503 is "not sent" and is retried this many times (each retry
+  # counts against the send budget); then the message waits for a later flush.
+  send_retries: 3
+  # A plain 500, a dropped connection or a read timeout is an unknown outcome
+  # and is not resent. true resends it: a duplicate is possible, a loss is not.
+  retry_ambiguous_sends: false
+  # File cap in MB, inbound and outbound, at most 16. Images are capped at
+  # 5 MB and stickers at 500 KB by the platform regardless.
+  max_media_mb: 16
+
 # Operator skills (prompt text on the volume). Not the MCP `skills` tool.
 # Each entry is a folder name under $DATA_DIR/skills/<name>/SKILL.md.
 # The file starts with YAML frontmatter (`name` equal to the folder, and

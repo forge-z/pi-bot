@@ -56,7 +56,15 @@ export function maskLogText(value: string) {
  */
 export interface Channel {
   readonly id: ChannelId;
-  sendText(chatId: string, text: string): Promise<ChannelSendResult>;
+  /**
+   * `context.deliveryId` is the row being sent. A channel that can quote uses
+   * it to find the message a reply answers; others ignore it.
+   */
+  sendText(
+    chatId: string,
+    text: string,
+    context?: { deliveryId?: string },
+  ): Promise<ChannelSendResult>;
   sendMedia(chatId: string, media: OutboundMedia): Promise<ChannelSendResult>;
 }
 
@@ -271,7 +279,10 @@ async function flushChannelOnce(
       const text = delivery.text
         ? (redact?.(delivery.text) ?? delivery.text)
         : "";
-      if (text.trim()) sent = await channel.sendText(delivery.chat, text);
+      if (text.trim())
+        sent = await channel.sendText(delivery.chat, text, {
+          deliveryId: delivery.id,
+        });
       const mediaResult: unknown[] = [];
       const media = delivery.media
         ? (JSON.parse(delivery.media) as OutboundMedia[])
