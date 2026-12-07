@@ -241,6 +241,24 @@ export function cancelInactiveGateway(store: Store, active: ChannelId) {
   return result.changes;
 }
 
+/**
+ * The Agent Platform gateway rides the `whatsapp` channel too, but reaches only
+ * `user:<id>` chats. Pending WhatsApp (Baileys) rows cannot leave from it, so it
+ * cancels them when it starts, the way `cancelInactiveGateway` does for Telegram.
+ */
+export function cancelBaileysDeliveries(store: Store) {
+  const result = store.run(
+    "UPDATE deliveries SET state='cancelled', result=? WHERE state='pending' AND channel='whatsapp' AND chat NOT LIKE 'user:%'",
+    "gateway inativo",
+  );
+  if (result.changes) {
+    console.log(
+      `Inactive gateway: cancelled ${result.changes} pending WhatsApp (Baileys) deliveries.`,
+    );
+  }
+  return result.changes;
+}
+
 async function flushChannelOnce(
   store: Store,
   channel: Channel,

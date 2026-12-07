@@ -172,7 +172,7 @@ docker exec -it <container> npm run setup
 
 The menu edits one section at a time. **Save and back** writes that section. **Save and restart gateway** reloads the running bot from the volume.
 
-1. **Setup gateway** — Telegram or WhatsApp, one per install. Saving one turns the other off. An install with no choice stays on Telegram. Yes/no questions prompt `(y/n)` and also accept `yes` and `no`. Telegram asks for the bot token (hidden; Enter keeps the saved value) and allowed numeric user ids. WhatsApp asks for the owner's number with country code and then a QR or a pairing code. The full path is in [WhatsApp](#whatsapp).
+1. **Setup gateway** — Telegram, WhatsApp (Baileys, QR) or WhatsApp via API (official agent platform), one per install. Saving one turns the others off. An install with no choice stays on Telegram. Yes/no questions prompt `(y/n)` and also accept `yes` and `no`. Telegram asks for the bot token (hidden; Enter keeps the saved value) and allowed numeric user ids. WhatsApp asks for the owner's number with country code and then a QR or a pairing code. The full path is in [WhatsApp](#whatsapp). WhatsApp via API asks for the agent's API key and checks it before saving; see [WhatsApp Agent Platform channel](whatsapp-agent.md).
 2. **Text model** — an official pi-ai provider, or `[0]` ChatGPT (Plus/Pro OAuth, no API key). `npm run login` is ChatGPT/Codex OAuth only.
 3. **Image model**
 4. **Audio model**
@@ -272,7 +272,7 @@ One phone gateway per install. Choose it in `npm run setup`. Saving WhatsApp tur
 docker exec -it <container> npm run setup
 ```
 
-Open **Setup gateway**, then **2 - WhatsApp**.
+Open **Setup gateway**, then **2 - WhatsApp (Baileys, QR)**.
 
 Yes/no questions prompt `(y/n) [y]` or `(y/n) [n]`. Enter keeps the suggestion in brackets. Use `y` or `yes` to accept and `n` or `no` to decline. Any other text is asked again.
 

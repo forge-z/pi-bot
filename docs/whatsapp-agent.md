@@ -3,7 +3,8 @@
 An optional gateway that talks to Pi Bot through WhatsApp's official
 third-party agent feature (the Agent Platform API, `/agent/v1`) instead of a
 linked WhatsApp Web session. It is separate from the WhatsApp (Baileys)
-gateway, off by default, and enabled in `config.yaml`.
+gateway and off by default. Choose it in `npm run setup`, like Telegram and
+WhatsApp (Baileys).
 
 > **Not end-to-end encrypted.** Messages in an agent chat pass through Meta's
 > servers and are then processed by your model provider. Do not use this
@@ -32,29 +33,60 @@ gateway, off by default, and enabled in `config.yaml`.
 
 1. In WhatsApp, open **Settings > Agents** and create an agent.
 2. Open the agent's chat, then **Chat info > API key**, and copy the key.
-3. Put the key in the bot's environment, never in a file in the repository:
+3. Run `npm run setup` in the container terminal, open **1 - Setup gateway**
+   and choose **3 - WhatsApp via API (official agent platform)**.
+4. Paste the key at the hidden `API key` prompt. The wizard checks it with a
+   single `GET /updates?offset=0&limit=1&timeout=0` (it acknowledges nothing
+   and starts no poller) and saves it only when the platform accepts it:
+   - **401** (or the rejected-key signal, a 400 with code 100): invalid key.
+     Nothing is saved; choose `1` to try again or `b` to go back.
+   - **403**: the platform refused the key; only the agent's creator can use
+     it. Nothing is saved.
+   - **409**: another client is already polling with this key. If that is this
+     bot, already running on this channel, it is expected; otherwise stop the
+     other client. The wizard asks before keeping the key.
+   - **No answer, 5xx or 429**: the key was not checked, and it is not reported
+     as invalid. The wizard asks before keeping it; the default is no.
+5. Choose `s - Save and back`, then `s - Save and restart gateway` in the main
+   menu (setup also needs a text model). Send a message in the agent chat.
 
-   ```sh
-   WA_AGENT_TOKEN=<the key>
-   # or WA_AGENT_TOKEN_FILE=/run/secrets/wa_agent_token
-   ```
+The key is stored on the data volume in `app.sqlite` (`credentials`, under
+`whatsapp-agent-token`), like the Telegram bot token, and is redacted from
+logs and replies. It is never echoed back: the menu shows `[saved]`.
 
-4. Enable the channel in `$DATA_DIR/config.yaml`:
+**Key in the environment.** If `WA_AGENT_TOKEN` (or `WA_AGENT_TOKEN_FILE`, or
+the variable named by `token_env`) is set, the wizard offers to use it instead
+of typing a key, checks it the same way, and does not copy it to the volume.
+At boot the environment always overrides the saved key.
 
-   ```yaml
-   whatsapp_agent:
-     enabled: true
-   ```
+**Changing it later.** Running `npm run setup` again shows the active gateway.
+Open **3** to keep the key (`s`), replace it (`1`), or test it (`t`). Choosing
+**1 - Telegram** or **2 - WhatsApp (Baileys, QR)** and saving switches the
+gateway back. The saved key and `$DATA_DIR/whatsapp-agent/state.json` stay on
+the volume, just as the Telegram token and the Baileys session stay when you
+switch away from them. A volume runs one gateway at a time; when this one
+starts, it cancels pending Telegram and WhatsApp (Baileys) deliveries, which
+it cannot send.
 
-5. Restart the bot and send a message in the agent chat.
+### Manual setup (advanced)
 
-When `whatsapp_agent.enabled` is true, this is the gateway the process runs (a
-volume runs one gateway at a time). The Telegram settings and the Baileys
-session on the volume are left as they are; set `enabled: false` and restart
-to go back.
+Without the wizard, put the key in the environment and enable the channel in
+`$DATA_DIR/config.yaml`:
 
-The setup wizard (`npm run setup`) still needs a text model; the gateway choice
-there does not matter while this channel is enabled.
+```sh
+WA_AGENT_TOKEN=<the key>
+# or WA_AGENT_TOKEN_FILE=/run/secrets/wa_agent_token
+```
+
+```yaml
+whatsapp_agent:
+  enabled: true
+```
+
+Then restart. While `whatsapp_agent.enabled` is true, this channel runs
+whatever gateway the wizard saved (the wizard says so); set `enabled: false`
+and restart to go back to the saved choice. The other `whatsapp_agent` keys
+below apply whichever way the channel was turned on.
 
 ## Configuration
 
@@ -63,8 +95,8 @@ All keys live under `whatsapp_agent` in `config.yaml`. See
 
 | Key                     | Default          | Meaning                                                                                                     |
 | ----------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `enabled`               | `false`          | Run this channel.                                                                                           |
-| `token_env`             | `WA_AGENT_TOKEN` | Environment variable (or `<name>_FILE`) holding the API key.                                                |
+| `enabled`               | `false`          | Run this channel, whatever gateway `npm run setup` saved.                                                   |
+| `token_env`             | `WA_AGENT_TOKEN` | Environment variable (or `<name>_FILE`) holding the API key. Overrides the key saved by `npm run setup`.    |
 | `allowed_users`         | `[]`             | `user:<id>` senders admitted. Empty pairs with the first sender and saves it in the state file.             |
 | `read_receipts`         | `true`           | Mark each admitted message read and show typing.                                                            |
 | `progress_messages`     | `false`          | Long-call status lines and the model's `progress` tool. Each one spends a send.                             |
@@ -110,7 +142,10 @@ characters. To pin the id, copy it from the state file into `allowed_users`.
   inbound reaction does not start a turn.
 - **Invalid or rotated key.** Rotating the key in WhatsApp invalidates the old
   one immediately. On HTTP 401 the channel stops, logs what to do, and does
-  not retry. Pending replies stay queued. Set the new key and restart.
+  not retry. Pending replies stay queued. Save the new key with
+  `npm run setup` (or in the environment) and restart. With no key at all,
+  the channel stops the same way at boot; health stays green so the container
+  is not restarted in a loop.
 
 ## Verified and assumed
 
@@ -120,3 +155,8 @@ existing clients. The field names of inbound messages are not publicly
 documented; the parser assumes the Cloud API webhook shape
 (`entry[].changes[].value.messages[]`). That and the other assumptions are
 isolated and commented in [src/whatsapp-agent-api.ts](../src/whatsapp-agent-api.ts).
+
+The setup check also assumes that `GET /updates` with `offset=0` acknowledges
+nothing (the bot's own poller relies on the same offset semantics) and that
+the platform checks the key before it reports a second poller, so a 409 is
+offered as "probably valid" rather than taken as proof.

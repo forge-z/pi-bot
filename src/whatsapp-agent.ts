@@ -233,7 +233,7 @@ export class WhatsAppAgentGateway implements Channel {
   async start() {
     if (!this.options.token) {
       this.stop(
-        `no API key. Set ${this.options.config.tokenEnv} (or ${this.options.config.tokenEnv}_FILE) to the key from WhatsApp > Settings > Agents > (your agent) > Chat info > API key, then restart.`,
+        `no API key. Set ${this.options.config.tokenEnv} (or ${this.options.config.tokenEnv}_FILE) to the key from WhatsApp > Settings > Agents > (your agent) > Chat info > API key, or run \`npm run setup\` and choose WhatsApp via API, then restart.`,
       );
       return;
     }
@@ -744,8 +744,8 @@ export class WhatsAppAgentGateway implements Channel {
   private stopForKey(error: AgentApiError) {
     this.stop(
       error.kind === "forbidden"
-        ? `the platform refused this agent (${error.message}). Only the agent's creator can use it. Check the key in ${this.options.config.tokenEnv} and restart.`
-        : `the API key was rejected (${error.message}). It is invalid or was rotated in WhatsApp, which invalidates the old key at once. Copy the current key from WhatsApp > Settings > Agents > (your agent) > Chat info > API key into ${this.options.config.tokenEnv} and restart. Nothing is retried until then.`,
+        ? `the platform refused this agent (${error.message}). Only the agent's creator can use it. Check the key in ${this.options.config.tokenEnv} or \`npm run setup\`, then restart.`
+        : `the API key was rejected (${error.message}). It is invalid or was rotated in WhatsApp, which invalidates the old key at once. Copy the current key from WhatsApp > Settings > Agents > (your agent) > Chat info > API key into ${this.options.config.tokenEnv}, or run \`npm run setup\` and choose WhatsApp via API, then restart. Nothing is retried until then.`,
     );
   }
 

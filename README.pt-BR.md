@@ -69,8 +69,10 @@ A API oficial de agentes de terceiros do WhatsApp é um canal separado e opciona
 
 1. No WhatsApp, abra **Settings > Agents** e crie um agente (os nomes dos menus variam conforme o idioma do aplicativo).
 2. Na conversa do agente, abra **Chat info > API key** e copie a chave.
-3. Defina `WA_AGENT_TOKEN` (ou `WA_AGENT_TOKEN_FILE`) no ambiente do bot.
-4. Defina `whatsapp_agent.enabled: true` em `$DATA_DIR/config.yaml` e reinicie.
+3. Rode `npm run setup`, abra **Setup gateway** e escolha **3 - WhatsApp via API (official agent platform)**.
+4. Cole a chave. O assistente a valida com uma única requisição, salva no volume só se a plataforma aceitar e depois use **Save and restart gateway**.
+
+Se `WA_AGENT_TOKEN` (ou `WA_AGENT_TOKEN_FILE`) estiver definida, o assistente oferece usá-la, e ela tem precedência sobre a chave salva no boot. Escolher Telegram ou WhatsApp (Baileys) de novo volta para esse gateway e mantém a chave e o estado do agente no volume. Avançado: em vez disso, defina `WA_AGENT_TOKEN` e `whatsapp_agent.enabled: true` em `$DATA_DIR/config.yaml` manualmente.
 
 Limitações: o agente só conversa com a conta do WhatsApp que o criou (sem grupos, sem outras conversas). Os agentes estão disponíveis só em alguns países. Essas conversas **não têm criptografia de ponta a ponta**: passam pela Meta e são processadas pelo provedor do modelo, então não use o canal para dados que exigem E2EE. Consulte [o canal WhatsApp Agent Platform](docs/whatsapp-agent.md) (em inglês).
 

@@ -34,12 +34,15 @@ import {
   readStoredSetup,
   readStoredTelegram,
   readStoredWhatsapp,
+  readStoredWhatsappAgent,
   resolveWhatsappUsers,
+  type PhoneGateway,
   type StoredSetup,
 } from "./setup.js";
 import { vaultFromStore, withOauthBearer } from "./mcp-oauth.js";
 import { Store, SqlCredentials, queueWhatsApp } from "./store.js";
 import {
+  cancelBaileysDeliveries,
   cancelInactiveGateway,
   flushChannelDeliveries,
   whatsAppOauthChat,
@@ -101,11 +104,40 @@ function waitMessage(error: SetupRequiredError) {
 }
 
 /**
+ * The gateway this process starts: the one saved by `npm run setup`, unless
+ * `whatsapp_agent.enabled: true` in config.yaml turns the Agent Platform on.
+ */
+export function activeGateway(
+  stored: PhoneGateway,
+  agent: Pick<WhatsAppAgentConfig, "enabled">,
+): PhoneGateway {
+  return agent.enabled ? "whatsapp_agent" : stored;
+}
+
+/**
+ * The agent API key: the env var named by `token_env` when set, otherwise the
+ * key `npm run setup` saved on the volume. Empty when neither has one.
+ */
+export function whatsappAgentToken(
+  dir: string,
+  agent: Pick<WhatsAppAgentConfig, "tokenEnv">,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  let fromEnv: string | undefined;
+  try {
+    fromEnv = operatorSecret(env, agent.tokenEnv);
+  } catch {
+    /* An unreadable _FILE is not a key; the volume or the setup message stands. */
+  }
+  return fromEnv || readStoredWhatsappAgent(dir).token || "";
+}
+
+/**
  * A bot with no provider cannot answer, and killing the container would take away the
  * terminal needed to run the wizard. Wait instead, re-reading the volume: `npm run
  * setup` finishes and the bot starts on its own a few seconds later.
  */
-async function modelsOrWait(dir: string, whatsappAgent = false) {
+async function modelsOrWait(dir: string, agent: WhatsAppAgentConfig) {
   let announced = "";
   const writeHealth = healthWriter(dir);
   for (;;) {
@@ -114,11 +146,10 @@ async function modelsOrWait(dir: string, whatsappAgent = false) {
     let store: Store | undefined;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const phone = readPhoneGateway(dir);
+      const phone = activeGateway(readPhoneGateway(dir), agent);
       // The Agent Platform channel needs neither a bot token nor a number.
       if (
         phone === "whatsapp" &&
-        !whatsappAgent &&
         !resolveWhatsappUsers(process.env, readStoredWhatsapp(dir))?.length
       )
         throw new SetupRequiredError("WhatsApp number");
@@ -126,9 +157,7 @@ async function modelsOrWait(dir: string, whatsappAgent = false) {
         process.env,
         readStoredAggregators(dir),
         readStoredTelegram(dir),
-        phone === "whatsapp" || whatsappAgent
-          ? { gateway: "whatsapp" }
-          : undefined,
+        phone === "telegram" ? undefined : { gateway: "whatsapp" },
       );
       store = new Store(dir);
       const credentials = new SqlCredentials(store);
@@ -329,7 +358,8 @@ export async function startWhatsApp(input: {
 /**
  * WhatsApp Agent Platform gateway (docs/whatsapp-agent.md). Turns use the
  * same WhatsApp pipeline as the Baileys gateway; chats are `user:<id>`.
- * Started only when `whatsapp_agent.enabled` is true.
+ * Started when `npm run setup` saved it as the gateway, or when
+ * `whatsapp_agent.enabled` is true in config.yaml.
  */
 export async function startWhatsAppAgent(input: {
   dir: string;
@@ -343,16 +373,14 @@ export async function startWhatsAppAgent(input: {
   baseUrl?: string;
   pollSeconds?: number;
 }) {
+  // Telegram and WhatsApp (Baileys) rows cannot leave from this channel.
   cancelInactiveGateway(input.store, "whatsapp");
+  cancelBaileysDeliveries(input.store);
   rmSync(`${input.dir}/health.json`, { force: true });
   let notifyFlush = () => {};
   const started: { app?: Runtime } = {};
-  let token = "";
-  try {
-    token = operatorSecret(process.env, input.agent.tokenEnv) ?? "";
-  } catch {
-    /* An unreadable _FILE is a missing key; the gateway says what to set. */
-  }
+  // Missing everywhere: the gateway stops with the setup message, health green.
+  const token = whatsappAgentToken(input.dir, input.agent);
   const wa = new WhatsAppAgentGateway({
     stateDir: join(input.dir, "whatsapp-agent"),
     token,
@@ -582,8 +610,8 @@ async function startProcess() {
       stored: StoredSetup;
       store: Store;
       config: ReturnType<typeof readConfig>;
-      phone: "telegram" | "whatsapp";
-    } = await modelsOrWait(dir, harness.whatsappAgent.enabled);
+      phone: PhoneGateway;
+    } = await modelsOrWait(dir, harness.whatsappAgent);
     // Safe deploy hint: endpoint and catalog only, never credentials.
     const selection = await preferredVolumeSelection(
       models,
@@ -611,14 +639,14 @@ async function startProcess() {
                 .join(", ") || "openai"
             }.`,
     );
-    if (harness.whatsappAgent.enabled) {
+    if (phone === "whatsapp_agent") {
       await startWhatsAppAgent({
         dir,
         models,
         store: bootstrapStore,
         config,
         selection,
-        agent: harness.whatsappAgent,
+        agent: { ...harness.whatsappAgent, enabled: true },
       });
     } else if (phone === "whatsapp") {
       await startWhatsApp({

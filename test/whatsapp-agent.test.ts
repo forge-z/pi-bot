@@ -23,9 +23,18 @@ import {
   whatsappAgentFrom,
   type WhatsAppAgentConfig,
 } from "../src/harness-config.js";
-import { startWhatsAppAgent } from "../src/main.js";
+import {
+  activeGateway,
+  startWhatsAppAgent,
+  whatsappAgentToken,
+} from "../src/main.js";
+import {
+  readPhoneGateway,
+  writePhoneGateway,
+  writeStoredWhatsappAgent,
+} from "../src/setup.js";
 import { queueWhatsApp, Store } from "../src/store.js";
-import { classifyStatus } from "../src/whatsapp-agent-api.js";
+import { checkAgentKey, classifyStatus } from "../src/whatsapp-agent-api.js";
 import {
   AGENT_TEXT_LIMIT,
   digestMatches,
@@ -873,5 +882,191 @@ test("agent boot answers in the same chat, quoting the message", async () => {
       if (previous === undefined) delete process.env.PI_TEST_WA_AGENT_TOKEN;
       else process.env.PI_TEST_WA_AGENT_TOKEN = previous;
     }
+  });
+});
+
+test("the setup key check is one cheap GET and tells a bad key from a busy one or a network error", async () => {
+  const cases: Array<[Handler, string]> = [
+    [() => new Response(null, { status: 204 }), "ok"],
+    [() => updates(3, []), "ok"],
+    [() => json(401, { error: { code: 190 } }), "invalid"],
+    [() => json(400, { error: { code: 100 } }), "invalid"],
+    [() => json(403, { error: { code: 10 } }), "forbidden"],
+    [() => json(409, { error: { code: 1752041 } }), "conflict"],
+    [() => json(429, {}), "rate-limited"],
+    [() => json(503, {}), "unreachable"],
+    [() => json(500, {}), "unreachable"],
+    [
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      "unreachable",
+    ],
+    [() => json(400, { error: { code: 2 } }), "error"],
+  ];
+  for (const [handler, expected] of cases) {
+    const http = fakeHttp(handler);
+    const check = await checkAgentKey("check-key-abcdef", {
+      fetchImpl: http.fetchImpl,
+    });
+    assert.equal(check.result, expected);
+    assert.equal(http.calls.length, 1, "never retried");
+    const [call] = http.calls;
+    assert.equal(call?.method, "GET");
+    assert.equal(call?.path, "/updates");
+    assert.equal(call?.url.search, "?offset=0&limit=1&timeout=0");
+    assert.equal(call?.auth, "Bearer check-key-abcdef");
+  }
+});
+
+async function bootAgent(
+  dir: string,
+  handler: Handler,
+  agent: Partial<WhatsAppAgentConfig> = {},
+) {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const provider = faux.provider.id;
+  const model = models.getModels(provider)[0];
+  assert.ok(model, "faux catalog");
+  const http = fakeHttp(handler);
+  const booted = await startWhatsAppAgent({
+    dir,
+    models,
+    store: new Store(dir),
+    config: readConfig({ DATA_DIR: dir }, undefined, undefined, {
+      gateway: "whatsapp",
+    }),
+    selection: { provider, modelId: model.id },
+    agent: {
+      ...WHATSAPP_AGENT_DEFAULTS,
+      enabled: true,
+      tokenEnv: "PI_TEST_WA_AGENT_TOKEN",
+      ...agent,
+    },
+    fetchImpl: http.fetchImpl,
+    pollSeconds: 1,
+  });
+  return { ...http, booted };
+}
+
+async function quietly<T>(run: () => Promise<T>) {
+  const { info, log, error } = console;
+  console.info = console.log = console.error = () => {};
+  const previous = process.env.PI_TEST_WA_AGENT_TOKEN;
+  delete process.env.PI_TEST_WA_AGENT_TOKEN;
+  try {
+    return await run();
+  } finally {
+    Object.assign(console, { info, log, error });
+    if (previous !== undefined) process.env.PI_TEST_WA_AGENT_TOKEN = previous;
+  }
+}
+
+test("boot dispatch: the gateway saved by setup starts the agent channel with the volume key", async () => {
+  const off = { enabled: false };
+  assert.equal(activeGateway("whatsapp_agent", off), "whatsapp_agent");
+  assert.equal(activeGateway("whatsapp", off), "whatsapp");
+  assert.equal(activeGateway("telegram", off), "telegram");
+  assert.equal(
+    activeGateway("telegram", { enabled: true }),
+    "whatsapp_agent",
+    "config.yaml still turns it on by hand",
+  );
+  await withDir("pi-wa-agent-dispatch-", async (dir) => {
+    assert.equal(readPhoneGateway(dir), "telegram");
+    const seed = new Store(dir);
+    writePhoneGateway(seed.db, "whatsapp_agent");
+    writeStoredWhatsappAgent(seed.db, "volume-key-abcdef");
+    seed.queueTelegram(
+      "tg:1",
+      "42",
+      "telegram row",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "telegram",
+    );
+    queueWhatsApp(seed, "wa:1", "15551234567@s.whatsapp.net", "baileys row");
+    queueWhatsApp(seed, "agent:1", USER, "agent row");
+    seed.close();
+    assert.equal(readPhoneGateway(dir), "whatsapp_agent");
+    // No Telegram token and no Baileys number are needed for this gateway.
+    assert.equal(
+      readConfig({ DATA_DIR: dir }, undefined, undefined, {
+        gateway: "whatsapp",
+      }).token,
+      "",
+    );
+    const agent = { tokenEnv: "PI_TEST_WA_AGENT_TOKEN" };
+    assert.equal(whatsappAgentToken(dir, agent, {}), "volume-key-abcdef");
+    assert.equal(
+      whatsappAgentToken(dir, agent, {
+        PI_TEST_WA_AGENT_TOKEN: "env-key-abcdef",
+      }),
+      "env-key-abcdef",
+      "the environment overrides the volume",
+    );
+    await quietly(async () => {
+      const run = await bootAgent(
+        dir,
+        async (call) => {
+          if (call.path.startsWith("/updates")) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return new Response(null, { status: 204 });
+          }
+          return json(200, { messages: [{ id: "wamid.out" }] });
+        },
+        { allowedUsers: [USER] },
+      );
+      try {
+        const deadline = Date.now() + 5000;
+        while (
+          Date.now() < deadline &&
+          !run.calls.some((call) => call.path === "/updates")
+        )
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        const poll = run.calls.find((call) => call.path === "/updates");
+        assert.equal(poll?.auth, "Bearer volume-key-abcdef");
+        const rows = new Map(
+          run.booted.app.store
+            .all<{
+              chat: string;
+              state: string;
+            }>("SELECT chat, state FROM deliveries")
+            .map((row) => [row.chat, row.state]),
+        );
+        assert.equal(rows.get("42"), "cancelled", "Telegram row");
+        assert.equal(
+          rows.get("15551234567@s.whatsapp.net"),
+          "cancelled",
+          "WhatsApp (Baileys) row",
+        );
+        assert.notEqual(rows.get(USER), "cancelled", "agent row");
+      } finally {
+        await run.booted.close();
+      }
+    });
+  });
+});
+
+test("boot with no key anywhere stops the agent channel with the setup message and keeps health green", async () => {
+  await withDir("pi-wa-agent-boot-nokey-", async (dir) => {
+    await quietly(async () => {
+      const run = await bootAgent(dir, () => json(200, {}));
+      try {
+        assert.match(
+          run.booted.gateway.stoppedReason ?? "",
+          /no API key\. Set PI_TEST_WA_AGENT_TOKEN .*run `npm run setup` and choose WhatsApp via API/,
+        );
+        assert.equal(run.booted.gateway.live, true);
+        assert.equal(run.calls.length, 0);
+      } finally {
+        await run.booted.close();
+      }
+    });
   });
 });

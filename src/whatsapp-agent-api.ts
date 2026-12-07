@@ -488,3 +488,58 @@ export class AgentApi {
     return id;
   }
 }
+
+/** What one setup-time request says about a key. */
+export type AgentKeyCheck =
+  /** The platform answered 2xx: the key is accepted. */
+  | "ok"
+  /** 401, or the rejected-key signal (400/100 on `/updates`, ASSUMED). */
+  | "invalid"
+  /** 403: the key works but this account may not use the agent. */
+  | "forbidden"
+  /** 409: another client already polls with this key. */
+  | "conflict"
+  /** 429: too many calls; try again in a minute. */
+  | "rate-limited"
+  /** No answer, a dropped connection, 503 or another 5xx. Says nothing about the key. */
+  | "unreachable"
+  /** Any other refusal. */
+  | "error";
+
+/**
+ * Checks a key with a single `GET /updates?offset=0&limit=1&timeout=0`, as
+ * `npm run setup` does before saving it. Offset 0 acknowledges nothing, so a
+ * running poller's cursor is untouched, and nothing is retried.
+ */
+export async function checkAgentKey(
+  token: string,
+  options: Omit<AgentApiOptions, "token"> = {},
+): Promise<{ result: AgentKeyCheck; detail: string }> {
+  try {
+    await new AgentApi({ ...options, token }).getUpdates({
+      offset: 0,
+      limit: 1,
+      timeoutSeconds: 0,
+    });
+    return { result: "ok", detail: "" };
+  } catch (error) {
+    if (!(error instanceof AgentApiError))
+      return { result: "unreachable", detail: "connection failed" };
+    // A 2xx whose body did not parse still accepted the key.
+    if (error.status !== undefined && error.status < 300)
+      return { result: "ok", detail: "" };
+    const result: AgentKeyCheck =
+      error.kind === "auth"
+        ? "invalid"
+        : error.kind === "forbidden"
+          ? "forbidden"
+          : error.kind === "conflict"
+            ? "conflict"
+            : error.kind === "rate-limited"
+              ? "rate-limited"
+              : error.kind === "ambiguous" || error.kind === "not-accepted"
+                ? "unreachable"
+                : "error";
+    return { result, detail: error.message };
+  }
+}

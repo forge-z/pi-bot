@@ -325,8 +325,11 @@ whatsapp:
 
 # WhatsApp Agent Platform (docs/whatsapp-agent.md): the official third-party
 # agent API, as a channel separate from the WhatsApp Web (Baileys) gateway
-# above. Off by default. When enabled it is the phone gateway this process
-# runs; Telegram and the Baileys session on the volume are left as they are.
+# above. Off by default. The usual way to turn it on is `npm run setup` >
+# Setup gateway > WhatsApp via API, which saves the choice and the key on the
+# volume. enabled: true here is the manual path: it runs this channel whatever
+# the wizard saved; Telegram and the Baileys session are left as they are.
+# The other keys below apply either way.
 #
 # NOT END-TO-END ENCRYPTED. Messages in an agent chat pass through Meta and are
 # processed by the model provider. Do not use this channel for anything that
@@ -334,8 +337,9 @@ whatsapp:
 # creator: no groups, no other chats.
 #
 # The API key comes from WhatsApp > Settings > Agents > (your agent) > Chat
-# info > API key. Put it in the environment variable named by token_env (or
-# <token_env>_FILE), never in this file. Rotating the key in WhatsApp
+# info > API key. Save it with `npm run setup`, or put it in the environment
+# variable named by token_env (or <token_env>_FILE), which overrides the saved
+# key. Never put it in this file. Rotating the key in WhatsApp
 # invalidates the old one at once; the channel then stops and logs what to do.
 # Read at startup; a change needs a restart.
 whatsapp_agent:
