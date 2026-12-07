@@ -63,6 +63,19 @@ Setup also configures image and audio models, MCP, web tools, and memory. See [g
 
 See [model catalog and reasoning](docs/coolify.md#model-catalog-and-reasoning) for provider-specific settings, including Ollama.
 
+### WhatsApp Agent Platform (optional)
+
+WhatsApp's official third-party agent API is a separate, optional channel; it is off by default. To use it:
+
+1. In WhatsApp, open **Settings > Agents** and create an agent.
+2. In the agent's chat, open **Chat info > API key** and copy the key.
+3. Run `npm run setup`, open **Setup gateway** and choose **3 - WhatsApp via API (official agent platform)**.
+4. Paste the key. The wizard checks it with one request, saves it on the volume only if the platform accepts it, then **Save and restart gateway**.
+
+If `WA_AGENT_TOKEN` (or `WA_AGENT_TOKEN_FILE`) is set, the wizard offers to use it, and it overrides the saved key at boot. Choosing Telegram or WhatsApp (Baileys) again switches back and leaves the agent key and state on the volume. Advanced: you can instead set `WA_AGENT_TOKEN` and `whatsapp_agent.enabled: true` in `$DATA_DIR/config.yaml` by hand.
+
+Limitations: the agent can only talk to the WhatsApp account that created it (no groups, no other chats). Agents are available only in some countries. These conversations are **not end-to-end encrypted**: they pass through Meta and are processed by the model provider, so do not use the channel for data that requires E2EE. See [WhatsApp Agent Platform channel](docs/whatsapp-agent.md).
+
 ## Commands
 
 Telegram registers its command menu automatically. On WhatsApp, type commands into the chat.
@@ -120,6 +133,7 @@ Code jobs dispatched from a task report back to its original chat. See [durable 
 
 - Approval decisions come from the user. Pi Bot never accepts an approval on the user's behalf.
 - Protect the host and data volume, which contain chat history, credentials, and ledgers. Treat MCP output as untrusted data. See [verification and runtime limits](docs/verification.md).
+- The optional [WhatsApp Agent Platform channel](docs/whatsapp-agent.md) is not end-to-end encrypted. Do not use it for data that requires E2EE.
 - The repository runs Gitleaks secret scanning. See [secret scanning](docs/secret-scanning.md) for the workflow and local command, and [uncertain MCP outcomes](docs/mcp-uncertain.md) for handling writes with an unknown result.
 
 ## Upgrade and rollback

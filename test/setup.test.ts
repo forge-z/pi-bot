@@ -674,6 +674,8 @@ test("the setup menu routes sections, save and back, and gateway restart", () =>
   assert.notEqual(routeSetupMenu("Busca na web"), "web");
   assert.equal(routeGatewayMenu("1"), "telegram");
   assert.equal(routeGatewayMenu("2"), "whatsapp");
+  assert.equal(routeGatewayMenu("3"), "whatsapp_agent");
+  assert.equal(routeGatewayMenu("api"), "whatsapp_agent");
   assert.equal(routeGatewayMenu("save and back"), "save");
   assert.equal(routeSetupMenu("q"), "exit");
   for (const route of [routeTelegramMenu, routeTextMenu, routeAudioMenu])

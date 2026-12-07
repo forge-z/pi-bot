@@ -583,9 +583,21 @@ export function writeStoredTelegram(
     );
 }
 
-/** Which phone gateway this install starts. Unset means Telegram. */
+/**
+ * Which phone gateway this install starts. Unset means Telegram.
+ * `whatsapp_agent` is the official WhatsApp Agent Platform (docs/whatsapp-agent.md).
+ */
 const PHONE_GATEWAY_KEY = "phone-gateway";
-type PhoneGateway = "telegram" | "whatsapp";
+export type PhoneGateway = "telegram" | "whatsapp" | "whatsapp_agent";
+const PHONE_GATEWAYS: readonly string[] = [
+  "telegram",
+  "whatsapp",
+  "whatsapp_agent",
+] satisfies readonly PhoneGateway[];
+
+function isPhoneGateway(value: unknown): value is PhoneGateway {
+  return typeof value === "string" && PHONE_GATEWAYS.includes(value);
+}
 const whatsappUsersKey = (mode = "live") => `whatsapp-users:${mode}`;
 
 interface StoredWhatsapp {
@@ -615,7 +627,7 @@ export function readPhoneGateway(dir: string): PhoneGateway {
     const row = db
       .prepare("SELECT value FROM meta WHERE key=?")
       .get(PHONE_GATEWAY_KEY) as { value?: string } | undefined;
-    return row?.value === "whatsapp" ? "whatsapp" : "telegram";
+    return isPhoneGateway(row?.value) ? row.value : "telegram";
   } catch {
     return "telegram";
   } finally {
@@ -624,8 +636,10 @@ export function readPhoneGateway(dir: string): PhoneGateway {
 }
 
 export function writePhoneGateway(db: DatabaseSync, gateway: PhoneGateway) {
-  if (gateway !== "telegram" && gateway !== "whatsapp")
-    throw new Error("Phone gateway must be telegram or whatsapp.");
+  if (!isPhoneGateway(gateway))
+    throw new Error(
+      "Phone gateway must be telegram, whatsapp or whatsapp_agent.",
+    );
   db.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)");
   db.prepare(
     "INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -686,6 +700,47 @@ export function resolveWhatsappUsers(
       "WHATSAPP_ALLOWED_USERS is invalid: use numbers with a country code, separated by commas.",
     );
   return parsed;
+}
+
+/**
+ * WhatsApp Agent Platform API key from `npm run setup`. A credential, like the
+ * Telegram token; the env var named by `whatsapp_agent.token_env` overrides it.
+ */
+export const WHATSAPP_AGENT_VOLUME_CREDENTIAL = "whatsapp-agent-token";
+
+export interface StoredWhatsappAgent {
+  token?: string;
+}
+
+/** Reads the agent API key before the runtime opens. Read-only. */
+export function readStoredWhatsappAgent(dir: string): StoredWhatsappAgent {
+  const file = join(dir, "app.sqlite");
+  if (!existsSync(file)) return {};
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const token = credentialKey(db, WHATSAPP_AGENT_VOLUME_CREDENTIAL)?.trim();
+    return token ? { token } : {};
+  } catch {
+    return {};
+  } finally {
+    db?.close();
+  }
+}
+
+/** Writes the agent API key into credentials. An empty key changes nothing. */
+export function writeStoredWhatsappAgent(db: DatabaseSync, token: string) {
+  const key = token.trim();
+  if (!key) return;
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS credentials(provider TEXT PRIMARY KEY, value TEXT)",
+  );
+  db.prepare(
+    "INSERT INTO credentials VALUES (?,?) ON CONFLICT(provider) DO UPDATE SET value=excluded.value",
+  ).run(
+    WHATSAPP_AGENT_VOLUME_CREDENTIAL,
+    JSON.stringify({ type: "api_key", key }),
+  );
 }
 
 type SecretListener = (...args: never[]) => void;
@@ -912,6 +967,27 @@ export function routeGatewayMenu(answer: string) {
     telegram: "telegram",
     "2": "whatsapp",
     whatsapp: "whatsapp",
+    baileys: "whatsapp",
+    "3": "whatsapp_agent",
+    whatsapp_agent: "whatsapp_agent",
+    api: "whatsapp_agent",
+    agent: "whatsapp_agent",
+  } as const);
+}
+
+/** Gateway name as the wizard shows it. */
+export function phoneGatewayLabel(gateway: PhoneGateway) {
+  if (gateway === "whatsapp_agent") return "WhatsApp via API";
+  return gateway === "whatsapp" ? "WhatsApp" : "Telegram";
+}
+
+export function routeWhatsappAgentMenu(answer: string) {
+  return routeSection(answer, {
+    "1": "key",
+    key: "key",
+    "api key": "key",
+    t: "test",
+    test: "test",
   } as const);
 }
 

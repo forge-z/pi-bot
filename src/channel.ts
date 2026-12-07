@@ -56,7 +56,15 @@ export function maskLogText(value: string) {
  */
 export interface Channel {
   readonly id: ChannelId;
-  sendText(chatId: string, text: string): Promise<ChannelSendResult>;
+  /**
+   * `context.deliveryId` is the row being sent. A channel that can quote uses
+   * it to find the message a reply answers; others ignore it.
+   */
+  sendText(
+    chatId: string,
+    text: string,
+    context?: { deliveryId?: string },
+  ): Promise<ChannelSendResult>;
   sendMedia(chatId: string, media: OutboundMedia): Promise<ChannelSendResult>;
 }
 
@@ -233,6 +241,24 @@ export function cancelInactiveGateway(store: Store, active: ChannelId) {
   return result.changes;
 }
 
+/**
+ * The Agent Platform gateway rides the `whatsapp` channel too, but reaches only
+ * `user:<id>` chats. Pending WhatsApp (Baileys) rows cannot leave from it, so it
+ * cancels them when it starts, the way `cancelInactiveGateway` does for Telegram.
+ */
+export function cancelBaileysDeliveries(store: Store) {
+  const result = store.run(
+    "UPDATE deliveries SET state='cancelled', result=? WHERE state='pending' AND channel='whatsapp' AND chat NOT LIKE 'user:%'",
+    "gateway inativo",
+  );
+  if (result.changes) {
+    console.log(
+      `Inactive gateway: cancelled ${result.changes} pending WhatsApp (Baileys) deliveries.`,
+    );
+  }
+  return result.changes;
+}
+
 async function flushChannelOnce(
   store: Store,
   channel: Channel,
@@ -271,7 +297,10 @@ async function flushChannelOnce(
       const text = delivery.text
         ? (redact?.(delivery.text) ?? delivery.text)
         : "";
-      if (text.trim()) sent = await channel.sendText(delivery.chat, text);
+      if (text.trim())
+        sent = await channel.sendText(delivery.chat, text, {
+          deliveryId: delivery.id,
+        });
       const mediaResult: unknown[] = [];
       const media = delivery.media
         ? (JSON.parse(delivery.media) as OutboundMedia[])

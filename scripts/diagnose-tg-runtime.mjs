@@ -132,6 +132,11 @@ const phoneGateway = readPhoneGateway(volumeDir());
 if (phoneGateway === "whatsapp") {
   section("WhatsApp");
   for (const line of describeWhatsAppVolume(volumeDir())) console.log(line);
+} else if (phoneGateway === "whatsapp_agent") {
+  section("WhatsApp via API (Agent Platform)");
+  console.log(
+    "Telegram is off: npm run setup saved the WhatsApp Agent Platform as the gateway. See docs/whatsapp-agent.md.",
+  );
 } else {
   section("Telegram and MCP configuration (local validation)");
   try {

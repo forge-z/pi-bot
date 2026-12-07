@@ -49,4 +49,30 @@ if (process.env.SETUP_TEST_EXECUTOR === "1") {
   };
 }
 
+if (process.env.SETUP_TEST_WA_AGENT === "1") {
+  // The agent key check is one GET; the key in the header picks the answer.
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (
+      url !==
+      "https://api.whatsapp.com/agent/v1/updates?offset=0&limit=1&timeout=0"
+    )
+      throw new Error(`Unexpected setup test fetch: ${url}`);
+    const error = (status: number, code: number, message: string) =>
+      Response.json({ error: { code, message } }, { status });
+    switch (new Headers(init?.headers).get("authorization")) {
+      case "Bearer fixture-agent-valid":
+        return new Response(null, { status: 204 });
+      case "Bearer fixture-agent-invalid":
+        return error(401, 190, "Invalid OAuth access token");
+      case "Bearer fixture-agent-forbidden":
+        return error(403, 10, "Not allowed");
+      case "Bearer fixture-agent-busy":
+        return error(409, 1752041, "Conflict");
+      default:
+        throw new TypeError("fetch failed");
+    }
+  };
+}
+
 await import(new URL("../scripts/setup-model.mjs", import.meta.url).href);

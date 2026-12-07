@@ -6,7 +6,11 @@ import { Runtime } from "./runtime.js";
 import { McpGateway } from "./mcp.js";
 import { LongCallHeartbeat } from "./heartbeat.js";
 import { healthWriter } from "./health-file.js";
-import { loadHarnessConfig, type HarnessConfig } from "./harness-config.js";
+import {
+  loadHarnessConfig,
+  type HarnessConfig,
+  type WhatsAppAgentConfig,
+} from "./harness-config.js";
 import {
   memoryConsolidationModel,
   runMemoryConsolidation,
@@ -15,6 +19,7 @@ import { modelDefaultsKey, type ModelSettings } from "./settings.js";
 import {
   readConfig,
   bootstrapModels,
+  operatorSecret,
   LLM_PROVIDER_ID,
   preferredVolumeSelection,
   secretRedactor,
@@ -29,12 +34,15 @@ import {
   readStoredSetup,
   readStoredTelegram,
   readStoredWhatsapp,
+  readStoredWhatsappAgent,
   resolveWhatsappUsers,
+  type PhoneGateway,
   type StoredSetup,
 } from "./setup.js";
 import { vaultFromStore, withOauthBearer } from "./mcp-oauth.js";
 import { Store, SqlCredentials, queueWhatsApp } from "./store.js";
 import {
+  cancelBaileysDeliveries,
   cancelInactiveGateway,
   flushChannelDeliveries,
   whatsAppOauthChat,
@@ -44,6 +52,7 @@ import { TelegramBotApi } from "./telegram-api.js";
 import { configureTelegram, TelegramPolling } from "./telegram-polling.js";
 import { sweepMcpApprovals } from "./telegram-approvals.js";
 import { WhatsAppGateway, type WaSocketFactory } from "./whatsapp.js";
+import { WhatsAppAgentGateway } from "./whatsapp-agent.js";
 import {
   acceptWhatsAppMessage,
   queueWhatsAppUncertainNotices,
@@ -95,11 +104,40 @@ function waitMessage(error: SetupRequiredError) {
 }
 
 /**
+ * The gateway this process starts: the one saved by `npm run setup`, unless
+ * `whatsapp_agent.enabled: true` in config.yaml turns the Agent Platform on.
+ */
+export function activeGateway(
+  stored: PhoneGateway,
+  agent: Pick<WhatsAppAgentConfig, "enabled">,
+): PhoneGateway {
+  return agent.enabled ? "whatsapp_agent" : stored;
+}
+
+/**
+ * The agent API key: the env var named by `token_env` when set, otherwise the
+ * key `npm run setup` saved on the volume. Empty when neither has one.
+ */
+export function whatsappAgentToken(
+  dir: string,
+  agent: Pick<WhatsAppAgentConfig, "tokenEnv">,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  let fromEnv: string | undefined;
+  try {
+    fromEnv = operatorSecret(env, agent.tokenEnv);
+  } catch {
+    /* An unreadable _FILE is not a key; the volume or the setup message stands. */
+  }
+  return fromEnv || readStoredWhatsappAgent(dir).token || "";
+}
+
+/**
  * A bot with no provider cannot answer, and killing the container would take away the
  * terminal needed to run the wizard. Wait instead, re-reading the volume: `npm run
  * setup` finishes and the bot starts on its own a few seconds later.
  */
-async function modelsOrWait(dir: string) {
+async function modelsOrWait(dir: string, agent: WhatsAppAgentConfig) {
   let announced = "";
   const writeHealth = healthWriter(dir);
   for (;;) {
@@ -108,7 +146,8 @@ async function modelsOrWait(dir: string) {
     let store: Store | undefined;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const phone = readPhoneGateway(dir);
+      const phone = activeGateway(readPhoneGateway(dir), agent);
+      // The Agent Platform channel needs neither a bot token nor a number.
       if (
         phone === "whatsapp" &&
         !resolveWhatsappUsers(process.env, readStoredWhatsapp(dir))?.length
@@ -118,7 +157,7 @@ async function modelsOrWait(dir: string) {
         process.env,
         readStoredAggregators(dir),
         readStoredTelegram(dir),
-        phone === "whatsapp" ? { gateway: "whatsapp" } : undefined,
+        phone === "telegram" ? undefined : { gateway: "whatsapp" },
       );
       store = new Store(dir);
       const credentials = new SqlCredentials(store);
@@ -316,6 +355,184 @@ export async function startWhatsApp(input: {
   };
 }
 
+/**
+ * WhatsApp Agent Platform gateway (docs/whatsapp-agent.md). Turns use the
+ * same WhatsApp pipeline as the Baileys gateway; chats are `user:<id>`.
+ * Started when `npm run setup` saved it as the gateway, or when
+ * `whatsapp_agent.enabled` is true in config.yaml.
+ */
+export async function startWhatsAppAgent(input: {
+  dir: string;
+  models: Awaited<ReturnType<typeof bootstrapModels>>;
+  store: Store;
+  config: ReturnType<typeof readConfig>;
+  selection: Awaited<ReturnType<typeof preferredVolumeSelection>>;
+  agent: WhatsAppAgentConfig;
+  /** Tests fake the HTTP layer. */
+  fetchImpl?: typeof fetch;
+  baseUrl?: string;
+  pollSeconds?: number;
+}) {
+  // Telegram and WhatsApp (Baileys) rows cannot leave from this channel.
+  cancelInactiveGateway(input.store, "whatsapp");
+  cancelBaileysDeliveries(input.store);
+  rmSync(`${input.dir}/health.json`, { force: true });
+  let notifyFlush = () => {};
+  const started: { app?: Runtime } = {};
+  // Missing everywhere: the gateway stops with the setup message, health green.
+  const token = whatsappAgentToken(input.dir, input.agent);
+  const wa = new WhatsAppAgentGateway({
+    stateDir: join(input.dir, "whatsapp-agent"),
+    token,
+    config: input.agent,
+    fetchImpl: input.fetchImpl,
+    baseUrl: input.baseUrl,
+    pollSeconds: input.pollSeconds,
+    onMessage: async (message) => {
+      if (!started.app) return;
+      await acceptWhatsAppMessage(started.app, message);
+    },
+  });
+  // Newest bound agent chat, then the configured or paired creator.
+  const ownerChat = () =>
+    input.store.get<{ chatId: string }>(
+      "SELECT chatId FROM channel_chats WHERE channel='whatsapp' AND chatId LIKE 'user:%' ORDER BY rowid DESC LIMIT 1",
+    )?.chatId || wa.ownerChat();
+  const mcp = withOauthBearer(
+    input.config.mcp,
+    vaultFromStore(input.store),
+    (text, id) => {
+      const chat = ownerChat();
+      if (!chat) return;
+      queueWhatsApp(input.store, `mcp-oauth:${id}`, chat, text);
+      notifyFlush();
+    },
+  );
+  const mcpGateway = new McpGateway(mcp);
+  // Each status line spends one of 12 sends a minute: off unless configured.
+  const heartbeat = new LongCallHeartbeat({
+    send: async (chat, text) => {
+      if (input.agent.progressMessages) await wa.sendText(chat, text);
+      return { message_id: 1 };
+    },
+    edit: async () => {},
+    delete: async () => {},
+  });
+  const app = await Runtime.open({
+    dir: input.dir,
+    store: input.store,
+    gateway: mcpGateway,
+    heartbeat,
+    models: input.models,
+    mode: "live",
+    phoneGateway: "whatsapp",
+    progressNotes: input.agent.progressMessages,
+    ...(input.selection
+      ? {
+          provider: input.selection.provider,
+          modelId: input.selection.modelId,
+          effort: input.selection.effort,
+        }
+      : {}),
+    redact: secretRedactor(
+      {
+        ...process.env,
+        // The key is redacted whatever token_env is called (the redactor
+        // matches *_TOKEN names, so the value rides a fixed one here).
+        PI_WHATSAPP_AGENT_TOKEN: token,
+      },
+      mcp,
+      () => {
+        try {
+          return input.store
+            .all<{ value: string }>("SELECT value FROM credentials")
+            .map((row) => row.value);
+        } catch {
+          return [];
+        }
+      },
+    ),
+  });
+  started.app = app;
+  let running: Promise<void> | undefined;
+  const writeHealth = healthWriter(input.dir);
+  const flush = () => {
+    if (!running) {
+      running = (async () => {
+        try {
+          await sweepMcpApprovals(app);
+        } catch (error) {
+          logFailure("Failed to review WhatsApp approvals", error);
+        }
+        try {
+          queueWhatsappApprovals(app);
+        } catch (error) {
+          logFailure("Failed to queue WhatsApp approvals", error);
+        }
+        try {
+          queueWhatsAppUncertainNotices(app);
+        } catch (error) {
+          logFailure("Failed to queue uncertain MCP notices", error);
+        }
+        try {
+          await flushChannelDeliveries(app.store, wa, app.options.redact);
+        } catch (error) {
+          logFailure("Failed to send WhatsApp messages", error);
+        }
+      })().finally(() => {
+        running = undefined;
+      });
+    }
+    // Polling, or stopped and waiting for a new key. Keep health green so a
+    // restart loop does not retry a rejected key.
+    if (wa.live) writeHealth({ jobs_poller: app.pendingJobs.health() });
+    return running;
+  };
+  app.pendingJobs.start();
+  app.tasks.start();
+  app.flushTelegramPending = flush;
+  notifyFlush = flush;
+  const timer = setInterval(flush, 1000);
+  timer.unref?.();
+  await wa.start();
+  let closing: Promise<void> | undefined;
+  const close = () =>
+    (closing ??= (async () => {
+      clearInterval(timer);
+      rmSync(`${input.dir}/health.json`, { force: true });
+      app.pendingJobs.close();
+      const tasks = app.tasks.close();
+      await app.mcpCalls?.close();
+      await tasks;
+      while (running) await running;
+      await wa.close();
+      await app.close();
+      await mcpGateway.close();
+    })());
+  const onSignal = () => {
+    void close().then(
+      () => process.exit(0),
+      () => process.exit(1),
+    );
+  };
+  for (const event of ["SIGTERM", "SIGINT"] as const)
+    process.once(event, onSignal);
+  flush();
+  console.info(
+    "Pi-Agent: WhatsApp Agent Platform gateway started. These chats are not end-to-end encrypted.",
+  );
+  return {
+    gateway: wa,
+    app,
+    flush,
+    close: async () => {
+      for (const event of ["SIGTERM", "SIGINT"] as const)
+        process.off(event, onSignal);
+      await close();
+    },
+  };
+}
+
 async function consolidateMemoryFromConsole(
   dir: string,
   memory: HarnessConfig["memory"],
@@ -393,8 +610,8 @@ async function startProcess() {
       stored: StoredSetup;
       store: Store;
       config: ReturnType<typeof readConfig>;
-      phone: "telegram" | "whatsapp";
-    } = await modelsOrWait(dir);
+      phone: PhoneGateway;
+    } = await modelsOrWait(dir, harness.whatsappAgent);
     // Safe deploy hint: endpoint and catalog only, never credentials.
     const selection = await preferredVolumeSelection(
       models,
@@ -422,7 +639,16 @@ async function startProcess() {
                 .join(", ") || "openai"
             }.`,
     );
-    if (phone === "whatsapp") {
+    if (phone === "whatsapp_agent") {
+      await startWhatsAppAgent({
+        dir,
+        models,
+        store: bootstrapStore,
+        config,
+        selection,
+        agent: { ...harness.whatsappAgent, enabled: true },
+      });
+    } else if (phone === "whatsapp") {
       await startWhatsApp({
         dir,
         models,

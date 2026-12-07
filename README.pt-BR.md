@@ -63,6 +63,19 @@ O menu de configuração também permite ajustar modelos de imagem e áudio, MCP
 
 Consulte [o catálogo de modelos e os níveis de raciocínio](docs/coolify.md#model-catalog-and-reasoning) para ver as opções de cada provedor, incluindo Ollama.
 
+### WhatsApp Agent Platform (opcional)
+
+A API oficial de agentes de terceiros do WhatsApp é um canal separado e opcional, desligado por padrão. Para usar:
+
+1. No WhatsApp, abra **Settings > Agents** e crie um agente (os nomes dos menus variam conforme o idioma do aplicativo).
+2. Na conversa do agente, abra **Chat info > API key** e copie a chave.
+3. Rode `npm run setup`, abra **Setup gateway** e escolha **3 - WhatsApp via API (official agent platform)**.
+4. Cole a chave. O assistente a valida com uma única requisição, salva no volume só se a plataforma aceitar e depois use **Save and restart gateway**.
+
+Se `WA_AGENT_TOKEN` (ou `WA_AGENT_TOKEN_FILE`) estiver definida, o assistente oferece usá-la, e ela tem precedência sobre a chave salva no boot. Escolher Telegram ou WhatsApp (Baileys) de novo volta para esse gateway e mantém a chave e o estado do agente no volume. Avançado: em vez disso, defina `WA_AGENT_TOKEN` e `whatsapp_agent.enabled: true` em `$DATA_DIR/config.yaml` manualmente.
+
+Limitações: o agente só conversa com a conta do WhatsApp que o criou (sem grupos, sem outras conversas). Os agentes estão disponíveis só em alguns países. Essas conversas **não têm criptografia de ponta a ponta**: passam pela Meta e são processadas pelo provedor do modelo, então não use o canal para dados que exigem E2EE. Consulte [o canal WhatsApp Agent Platform](docs/whatsapp-agent.md) (em inglês).
+
 ## Comandos
 
 O Telegram registra automaticamente seu menu de comandos. No WhatsApp, digite os comandos na conversa.
@@ -120,6 +133,7 @@ Jobs de código disparados por uma tarefa enviam atualizações à conversa de o
 
 - As decisões de aprovação cabem ao usuário. O Pi Bot nunca aceita uma aprovação em nome do usuário.
 - Proteja o host e o volume de dados, que contêm o histórico das conversas, as credenciais e os registros de execução. Trate o retorno do MCP como dados não confiáveis. Consulte [a verificação e os limites do ambiente de execução](docs/verification.md).
+- O [canal opcional WhatsApp Agent Platform](docs/whatsapp-agent.md) não tem criptografia de ponta a ponta. Não o use para dados que exigem E2EE.
 - O repositório usa Gitleaks para detectar segredos. Consulte [a detecção de segredos](docs/secret-scanning.md) para conhecer o fluxo e o comando local, e [os resultados MCP incertos](docs/mcp-uncertain.md) para lidar com operações de escrita de resultado desconhecido.
 
 ## Atualização e rollback

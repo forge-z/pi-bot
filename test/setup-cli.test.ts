@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,6 +25,7 @@ import {
   readStoredSetup,
   readStoredTelegram,
   readStoredWhatsapp,
+  readStoredWhatsappAgent,
   writeStoredAggregators,
   writeStoredSetup,
 } from "../src/setup.js";
@@ -579,6 +587,156 @@ test(
       assert.deepEqual(readStoredWhatsapp(dir), { users: ["15551234567"] });
       assert.equal(readPhoneGateway(dir), "whatsapp");
       assert.deepEqual(readStoredTelegram(dir), { token, users: ["42"] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+const agentEnv = { SETUP_TEST_WA_AGENT: "1" };
+const agentKey = "API key (hidden): ";
+
+test(
+  "WhatsApp via API: a refused or unchecked key is not saved and the gateway stays",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    try {
+      const output = await runSetup(
+        dir,
+        [
+          [main, "1"],
+          [save, "3"],
+          [agentKey, "fixture-agent-invalid"],
+          [save, "1"],
+          [agentKey, "fixture-agent-forbidden"],
+          [save, "1"],
+          [agentKey, "fixture-agent-offline"],
+          ["Use this key without a confirmed check? (y/n) [n]: ", ""],
+          [save, "s"],
+          [save, "b"],
+          [save, "b"],
+          [main, "q"],
+        ],
+        agentEnv,
+      );
+      assert.match(output, /3 - WhatsApp via API \(official agent platform\)/);
+      assert.match(output, /not end-to-end encrypted/);
+      assert.match(output, /Invalid API key \(HTTP 401 \(code 190\)/);
+      assert.match(output, /only the agent's creator can use it/);
+      assert.match(
+        output,
+        /Could not reach the WhatsApp agent API \(connection failed\)\. The key was not checked; it is not reported as invalid\./,
+      );
+      assert.equal(output.match(/Invalid API key/g)?.length, 1);
+      assert.match(output, /An API key is required/);
+      for (const key of ["invalid", "forbidden", "offline"])
+        assert.ok(!output.includes(`fixture-agent-${key}`));
+      assert.equal(readPhoneGateway(dir), "telegram");
+      assert.deepEqual(readStoredWhatsappAgent(dir), {});
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "WhatsApp via API: a valid key is saved as the gateway, kept on a rerun, and switching to Telegram leaves it on disk",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    const key = "fixture-agent-valid";
+    const token = "123456:fixture-telegram";
+    try {
+      const saved = await runSetup(
+        dir,
+        [
+          [main, "1"],
+          [save, "3"],
+          [agentKey, key],
+          [save, "s"],
+          ["Active: WhatsApp via API", "s"],
+          [main, "q"],
+        ],
+        agentEnv,
+      );
+      assert.match(saved, /Key accepted\./);
+      assert.match(
+        saved,
+        /1 - Setup gateway\s+configured \(WhatsApp via API\)/,
+      );
+      assert.ok(!saved.includes(key));
+      assert.equal(readPhoneGateway(dir), "whatsapp_agent");
+      assert.deepEqual(readStoredWhatsappAgent(dir), { token: key });
+
+      // The channel's cursor, which a switch must leave alone.
+      const state = join(dir, "whatsapp-agent", "state.json");
+      await mkdir(join(dir, "whatsapp-agent"));
+      await writeFile(state, '{"version":1,"offset":7}');
+
+      const switched = await runSetup(
+        dir,
+        [
+          [main, "1"],
+          [save, "3"],
+          [save, "s"],
+          [save, "1"],
+          [save, "1"],
+          ["Bot token (hidden): ", token],
+          [save, "2"],
+          ["Allowed user ids, comma-separated: ", "42"],
+          [save, "s"],
+          ["Active: Telegram", "s"],
+          [main, "q"],
+        ],
+        agentEnv,
+      );
+      assert.match(
+        switched,
+        /1 - Setup gateway\s+configured \(WhatsApp via API\)/,
+      );
+      assert.match(switched, /Active: WhatsApp via API/);
+      assert.match(switched, /API key: \[saved\]/);
+      assert.match(switched, /The previous key was kept\./);
+      assert.match(switched, /1 - Setup gateway\s+configured \(Telegram\)/);
+      assert.ok(!switched.includes(key));
+      assert.equal(readPhoneGateway(dir), "telegram");
+      assert.deepEqual(readStoredTelegram(dir), { token, users: ["42"] });
+      assert.deepEqual(readStoredWhatsappAgent(dir), { token: key });
+      assert.equal(await readFile(state, "utf8"), '{"version":1,"offset":7}');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "WhatsApp via API: the key in WA_AGENT_TOKEN is offered, checked and not copied to the volume",
+  { skip: !hasPty },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-setup-pty-"));
+    try {
+      const output = await runSetup(
+        dir,
+        [
+          [main, "1"],
+          [save, "3"],
+          [
+            "WA_AGENT_TOKEN is set in the environment. Use it instead of typing a key? (y/n) [y]: ",
+            "",
+          ],
+          [save, "s"],
+          ["Active: WhatsApp via API", "s"],
+          [main, "q"],
+        ],
+        { ...agentEnv, WA_AGENT_TOKEN: "fixture-agent-valid" },
+      );
+      assert.match(output, /Key accepted\./);
+      assert.match(output, /API key: from WA_AGENT_TOKEN in the environment/);
+      assert.match(output, /The key comes from WA_AGENT_TOKEN/);
+      assert.ok(!output.includes("fixture-agent-valid"));
+      assert.equal(readPhoneGateway(dir), "whatsapp_agent");
+      assert.deepEqual(readStoredWhatsappAgent(dir), {});
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

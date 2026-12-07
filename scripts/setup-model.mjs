@@ -50,6 +50,8 @@ import {
   readStoredSetup,
   readStoredTelegram,
   readStoredWhatsapp,
+  readStoredWhatsappAgent,
+  phoneGatewayLabel,
   routeAudioMenu,
   routeGatewayMenu,
   routeImageMenu,
@@ -58,6 +60,7 @@ import {
   routeTelegramMenu,
   routeTextMenu,
   routeWhatsappMenu,
+  routeWhatsappAgentMenu,
   askYesNo,
   secretPrompt,
   setupKey,
@@ -71,8 +74,10 @@ import {
   writePhoneGateway,
   writeStoredTelegram,
   writeStoredWhatsapp,
+  writeStoredWhatsappAgent,
 } from "../dist/src/setup.js";
 import { pairWhatsApp } from "../dist/src/whatsapp.js";
+import { checkAgentKey } from "../dist/src/whatsapp-agent-api.js";
 import {
   modelDefaultsConfirmedKey,
   modelDefaultsKey,
@@ -920,6 +925,11 @@ function loadSession() {
     whatsapp: {
       users: whatsapp.users ? [...whatsapp.users] : undefined,
     },
+    whatsappAgent: {
+      hasKey: Boolean(readStoredWhatsappAgent(dir).token),
+      newKey: undefined,
+      useEnv: false,
+    },
     telegram: {
       hasToken: Boolean(telegram.token),
       users: telegram.users ? [...telegram.users] : undefined,
@@ -1022,12 +1032,18 @@ function sessionStatus(session, summary) {
   const webKeys = resolveWebKeys(process.env, readVolumeWebKeys(dir));
   return setupMenuStatus({
     gateway:
-      session.phone === "whatsapp"
-        ? Boolean(session.whatsapp.users?.length)
-        : Boolean(
-            (session.telegram.hasToken || session.telegram.newToken) &&
-            session.telegram.users?.length,
-          ),
+      session.phone === "whatsapp_agent"
+        ? Boolean(
+            session.whatsappAgent.hasKey ||
+            session.whatsappAgent.newKey ||
+            agentEnvKey(),
+          )
+        : session.phone === "whatsapp"
+          ? Boolean(session.whatsapp.users?.length)
+          : Boolean(
+              (session.telegram.hasToken || session.telegram.newToken) &&
+              session.telegram.users?.length,
+            ),
     text: textReady,
     image: summary.imageOn && session.image.choice !== "off",
     audio: summary.audioOn && !session.audio.off,
@@ -1049,7 +1065,7 @@ function printMain(session) {
       image: summary.imageOn ? summary.image : "",
       audio: summary.audioOn ? summary.audio : "",
       mcp: session.mcp.choice || "",
-      gateway: session.phone === "whatsapp" ? "WhatsApp" : "Telegram",
+      gateway: phoneGatewayLabel(session.phone),
     })}`,
   );
 }
@@ -1249,13 +1265,16 @@ async function gatewayMenu(readline, session) {
   for (;;) {
     console.log("\nSetup gateway");
     console.log(
-      "One phone gateway per install. Saving one turns the other off.",
+      "One phone gateway per install. Saving one turns the others off.",
     );
-    console.log(
-      `Active: ${session.phone === "whatsapp" ? "WhatsApp" : "Telegram"}`,
-    );
+    if (loadHarnessConfig(process.env).whatsappAgent.enabled)
+      console.log(
+        "config.yaml sets whatsapp_agent.enabled: true, so WhatsApp via API starts whatever is saved here. Remove that line to use the choice below.",
+      );
+    console.log(`Active: ${phoneGatewayLabel(session.phone)}`);
     console.log("1 - Telegram");
-    console.log("2 - WhatsApp");
+    console.log("2 - WhatsApp (Baileys, QR)");
+    console.log("3 - WhatsApp via API (official agent platform)");
     printSectionEnd();
     const action = routeGatewayMenu(await readline.question("Choice: "));
     if (!action) {
@@ -1265,6 +1284,10 @@ async function gatewayMenu(readline, session) {
     if (action === "back" || action === "save") return;
     if (action === "whatsapp") {
       await whatsappMenu(readline, session);
+      continue;
+    }
+    if (action === "whatsapp_agent") {
+      await whatsappAgentMenu(readline, session);
       continue;
     }
     await telegramMenu(readline, session);
@@ -1352,6 +1375,152 @@ async function whatsappMenu(readline, session) {
     } finally {
       readline.resume();
     }
+  }
+}
+
+/** Env var that holds the agent key (`whatsapp_agent.token_env`). */
+function agentTokenEnv() {
+  return loadHarnessConfig(process.env).whatsappAgent.tokenEnv;
+}
+
+/** The key from the environment, which overrides the saved one at boot. */
+function agentEnvKey() {
+  try {
+    return operatorSecret(process.env, agentTokenEnv());
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One request to the agent API. Returns true when the key may be used.
+ * Never retried here: the operator chooses to try again or go back.
+ */
+async function acceptAgentKey(readline, key) {
+  console.log("Checking the key with the WhatsApp agent API…");
+  const { result, detail } = await checkAgentKey(key);
+  const why = detail ? ` (${detail})` : "";
+  if (result === "ok") {
+    console.log("Key accepted.");
+    return true;
+  }
+  if (result === "invalid") {
+    console.log(
+      `Invalid API key${why}. It is wrong or was rotated in WhatsApp, which invalidates the old key at once. Not saved: choose 1 to try again, or b to go back.`,
+    );
+    return false;
+  }
+  if (result === "forbidden") {
+    console.log(
+      `The platform refused this key${why}: only the agent's creator can use it. Not saved: check that the key comes from your own agent, then choose 1 to try again, or b to go back.`,
+    );
+    return false;
+  }
+  if (result === "error") {
+    console.log(
+      `The agent API refused the check${why}. Not saved: choose 1 to try again, or b to go back.`,
+    );
+    return false;
+  }
+  console.log(
+    result === "conflict"
+      ? `Another client is already polling with this key${why}. Only one poller may run per key: stop the other client. If it is this bot, already running on WhatsApp via API, that is expected.`
+      : result === "rate-limited"
+        ? `The agent API asked to slow down${why}. The key was not checked; wait a minute and choose t to test again.`
+        : `Could not reach the WhatsApp agent API${why}. The key was not checked; it is not reported as invalid.`,
+  );
+  return askYesNo(
+    (prompt) => readline.question(prompt),
+    "Use this key without a confirmed check?",
+    false,
+  );
+}
+
+async function whatsappAgentKey(readline, draft) {
+  const envName = agentTokenEnv();
+  const fromEnv = agentEnvKey();
+  if (
+    fromEnv &&
+    (await askYesNo(
+      (prompt) => readline.question(prompt),
+      `${envName} is set in the environment. Use it instead of typing a key?`,
+      true,
+    ))
+  ) {
+    if (await acceptAgentKey(readline, fromEnv)) draft.useEnv = true;
+    return;
+  }
+  const typed = await askSecret(
+    readline,
+    "API key",
+    Boolean(draft.hasKey || draft.newKey),
+  );
+  if (!typed) return;
+  if (!(await acceptAgentKey(readline, typed))) return;
+  draft.newKey = typed;
+  draft.hasKey = true;
+  draft.useEnv = false;
+}
+
+async function whatsappAgentMenu(readline, session) {
+  const draft = structuredClone(session.whatsappAgent);
+  const envName = agentTokenEnv();
+  let asked = false;
+  for (;;) {
+    const fromEnv = agentEnvKey();
+    console.log("\nWhatsApp via API");
+    console.log(
+      "Official WhatsApp agent API (api.whatsapp.com/agent/v1). Chats are not end-to-end encrypted, and only the agent's creator can talk to it.",
+    );
+    console.log(
+      "Copy the key from WhatsApp > Settings > Agents > (your agent) > Chat info > API key. Telegram and WhatsApp (Baileys) stay off while this is the gateway.",
+    );
+    console.log(
+      fromEnv
+        ? `API key: from ${envName} in the environment${draft.hasKey ? " (overrides the saved key)" : ""}`
+        : draft.hasKey || draft.newKey
+          ? "API key: [saved]"
+          : "API key: not set",
+    );
+    // A first visit with no key anywhere goes straight to the key prompt.
+    if (!asked && !draft.hasKey && !draft.newKey && !draft.useEnv) {
+      asked = true;
+      await whatsappAgentKey(readline, draft);
+      continue;
+    }
+    asked = true;
+    console.log("1 - API key");
+    console.log("t - Test key");
+    printSectionEnd();
+    const action = routeWhatsappAgentMenu(await readline.question("Choice: "));
+    if (!action) {
+      console.log("Unknown choice.");
+      continue;
+    }
+    if (action === "back") return;
+    if (action === "save") {
+      if (!draft.newKey && !draft.hasKey && !fromEnv) {
+        console.log(`An API key is required: choose 1, or set ${envName}.`);
+        continue;
+      }
+      persistWhatsappAgent(draft.newKey, Boolean(fromEnv));
+      session.phone = "whatsapp_agent";
+      session.whatsappAgent = { ...draft, newKey: undefined };
+      return;
+    }
+    if (action === "key") {
+      await whatsappAgentKey(readline, draft);
+      continue;
+    }
+    const key =
+      draft.newKey ||
+      fromEnv ||
+      (draft.hasKey ? readStoredWhatsappAgent(dir).token : undefined);
+    if (!key) {
+      console.log("Set an API key first.");
+      continue;
+    }
+    await acceptAgentKey(readline, key);
   }
 }
 
@@ -2900,6 +3069,24 @@ function persistWhatsapp(users) {
   writePhoneGateway(db, "whatsapp");
   console.log(
     "WhatsApp saved on the volume. Telegram will not start until you save it again as the gateway.",
+  );
+}
+
+function persistWhatsappAgent(token, envKey) {
+  if (options.dryRun) {
+    console.log("(dry-run) whatsapp via API.");
+    return;
+  }
+  if (token) writeStoredWhatsappAgent(db, token);
+  writePhoneGateway(db, "whatsapp_agent");
+  console.log(
+    `WhatsApp via API saved on the volume. ${
+      token
+        ? "The key is in credentials."
+        : envKey
+          ? `The key comes from ${agentTokenEnv()} in the environment.`
+          : "The previous key was kept."
+    } Telegram and WhatsApp (Baileys) will not start until you save one of them again as the gateway.`,
   );
 }
 

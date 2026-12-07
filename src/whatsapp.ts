@@ -652,7 +652,7 @@ function allowedAttachmentUrl(value: string, policy: AttachmentUrlPolicy) {
 
 /** The bot downloads a URL attachment only from an allowed HTTPS host, at every
  * redirect, within the deadline and the byte cap. */
-async function mediaBytes(
+export async function mediaBytes(
   media: OutboundMedia,
   fetchImpl: typeof fetch,
   policy: AttachmentUrlPolicy,

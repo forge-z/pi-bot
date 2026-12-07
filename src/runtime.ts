@@ -437,6 +437,11 @@ export interface RuntimeOptions {
   mode?: "demo" | "live";
   /** WhatsApp installs do not register ask_user. Telegram is the default. */
   phoneGateway?: "telegram" | "whatsapp";
+  /**
+   * False leaves out the `progress` tool and its prompt section: a channel
+   * where every message spends a small send budget. Default on.
+   */
+  progressNotes?: boolean;
   modelId?: string;
   /** Ephemeral long-call status; main wires the Telegram transport. */
   heartbeat?: LongCallHeartbeat;
@@ -1041,7 +1046,9 @@ export class Runtime {
                 ),
               { tag: false },
             ),
-            section("progress", () => PROGRESS_RULE, { tag: false }),
+            ...(options.progressNotes === false
+              ? []
+              : [section("progress", () => PROGRESS_RULE, { tag: false })]),
             // Only while the long-task tool is registered, so the model is not
             // told to call a tool that is absent from this turn's list.
             section(
@@ -1429,31 +1436,35 @@ export class Runtime {
                 };
               },
             }),
-            defineTool({
-              name: "progress",
-              description:
-                "Post one short note to this user chat before the turn ends. Call it once at the start of a long task, naming the first step, and again only for a result, a blocker, or a changed plan. Do not call it for a quick reply, a greeting, or step-by-step narration. The final answer is delivered on its own when the turn ends; do not put it here. Refused on a scheduled or system run. At most one note every 30 seconds and three per task; a refused call sends nothing.",
-              parameters: Type.Object({
-                text: Type.String({
-                  description:
-                    "One short sentence for the user, in the chat's language",
-                  minLength: 1,
-                  maxLength: 400,
-                }),
-              }),
-              replay: "safe",
-              execute: async (args, api) => {
-                const result = app!.postProgress(
-                  String(api.conversationId),
-                  String(api.callId),
-                  args.text,
-                );
-                return {
-                  ...(result.ok ? {} : { isError: true as const }),
-                  output: [{ type: "text" as const, text: result.text }],
-                };
-              },
-            }),
+            ...(options.progressNotes === false
+              ? []
+              : [
+                  defineTool({
+                    name: "progress",
+                    description:
+                      "Post one short note to this user chat before the turn ends. Call it once at the start of a long task, naming the first step, and again only for a result, a blocker, or a changed plan. Do not call it for a quick reply, a greeting, or step-by-step narration. The final answer is delivered on its own when the turn ends; do not put it here. Refused on a scheduled or system run. At most one note every 30 seconds and three per task; a refused call sends nothing.",
+                    parameters: Type.Object({
+                      text: Type.String({
+                        description:
+                          "One short sentence for the user, in the chat's language",
+                        minLength: 1,
+                        maxLength: 400,
+                      }),
+                    }),
+                    replay: "safe",
+                    execute: async (args, api) => {
+                      const result = app!.postProgress(
+                        String(api.conversationId),
+                        String(api.callId),
+                        args.text,
+                      );
+                      return {
+                        ...(result.ok ? {} : { isError: true as const }),
+                        output: [{ type: "text" as const, text: result.text }],
+                      };
+                    },
+                  }),
+                ]),
             defineTool({
               name: "notify",
               description:
