@@ -32,7 +32,7 @@ const MENU_CAP = 30;
 const HELP = [
   "/status — status, tokens and cost",
   "/receipt [n] — turn receipt",
-  "/telemetria [horas] — turn telemetry summary",
+  "/telemetry [hours] — turn telemetry summary",
   "/job — the latest async job in this chat: state, elapsed, PR or error, from what the poller stored; it says so when no fresh check has arrived",
   "/proactivity on|off — let routines, tasks, goals and jobs message this chat, or keep them silent until on",
   "/approvals — reads that are always allowed",
@@ -277,7 +277,7 @@ async function runCommand(
     name === "thinking" ||
     name === "forget" ||
     name === "receipt" ||
-    name === "telemetria" ||
+    name === "telemetry" ||
     name === "revoke" ||
     name === "proactivity";
   if (name && args && !takesArgs) {
@@ -306,7 +306,7 @@ async function runCommand(
     );
     return;
   }
-  if (name === "telemetria") {
+  if (name === "telemetry") {
     app.commands.authorize(conversationId, access);
     reply(
       app,

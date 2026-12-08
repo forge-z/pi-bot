@@ -14,13 +14,14 @@ import { test } from "node:test";
 import type { TurnRecord, TurnUsage } from "../src/turn-telemetry.js";
 import {
   appendTurnRecord,
+  commandTelemetry,
   formatTelemetryReport,
   readTurnRecords,
   summarizeTurns,
 } from "../src/telemetry-log.js";
 
-function usage(input: number, output: number): TurnUsage {
-  return { input, output, cacheRead: 0, cacheWrite: 0 };
+function usage(input: number, output: number, cacheRead = 0): TurnUsage {
+  return { input, output, cacheRead, cacheWrite: 0 };
 }
 
 function turnRecord(
@@ -29,6 +30,7 @@ function turnRecord(
     mcpMs?: number;
     usage?: TurnUsage | null;
     turn?: string;
+    requests?: number;
   } = {},
 ): TurnRecord {
   const totalMs = overrides.totalMs ?? 100;
@@ -44,7 +46,7 @@ function turnRecord(
     totalMs,
     firstQueuedMs: null,
     replyQueuedMs: null,
-    requests: 1,
+    requests: overrides.requests ?? 1,
     usage: overrides.usage === undefined ? usage(100, 20) : overrides.usage,
     systemPrompt: null,
     tools: null,
@@ -83,7 +85,7 @@ function telemetryFileName(date: Date) {
   return `turns-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.jsonl`;
 }
 
-test("summarizeTurns calcula p50/p95 com uma fixture de valores conhecidos", () => {
+test("summarizeTurns calculates p50/p95 with a fixture of known values", () => {
   const records = [100, 200, 300, 400, 500].map((value, index) =>
     turnRecord({
       totalMs: value,
@@ -94,28 +96,37 @@ test("summarizeTurns calcula p50/p95 com uma fixture de valores conhecidos", () 
   );
   const stats = summarizeTurns(records);
   assert.equal(stats.total, 5);
-  assert.equal(stats.comUsage, 5);
-  assert.equal(stats.semUsage, 0);
+  assert.equal(stats.model, 5);
+  assert.equal(stats.internal, 0);
+  assert.equal(stats.withUsage, 5);
+  assert.equal(stats.withoutUsage, 0);
+  assert.deepEqual(stats.contextPerRequest, {
+    samples: 5,
+    p50: 300,
+    p95: 500,
+  });
   assert.deepEqual(stats.input, { samples: 5, p50: 300, p95: 500 });
   assert.deepEqual(stats.output, { samples: 5, p50: 60, p95: 100 });
   assert.deepEqual(stats.totalMs, { samples: 5, p50: 300, p95: 500 });
   assert.deepEqual(stats.mcpTotalMs, { samples: 5, p50: 30, p95: 50 });
 });
 
-test("usage null conta em semUsage e nao entra como zero nos tokens", () => {
+test("usage null counts in withoutUsage and is not zero in token metrics", () => {
   const stats = summarizeTurns([
     turnRecord({ usage: usage(100, 20) }),
-    turnRecord({ usage: null, turn: "turn-sem-uso" }),
+    turnRecord({ usage: null, turn: "turn-without-usage" }),
   ]);
   assert.equal(stats.total, 2);
-  assert.equal(stats.comUsage, 1);
-  assert.equal(stats.semUsage, 1);
+  assert.equal(stats.model, 2);
+  assert.equal(stats.internal, 0);
+  assert.equal(stats.withUsage, 1);
+  assert.equal(stats.withoutUsage, 1);
   assert.deepEqual(stats.input, { samples: 1, p50: 100, p95: 100 });
   assert.deepEqual(stats.output, { samples: 1, p50: 20, p95: 20 });
   assert.deepEqual(stats.totalMs, { samples: 2, p50: 100, p95: 100 });
 });
 
-test("appendTurnRecord grava uma linha JSONL diaria e readTurnRecords faz a leitura", async () => {
+test("appendTurnRecord writes one daily JSONL line and readTurnRecords reads it", async () => {
   const dir = await tempDir();
   try {
     const record = turnRecord();
@@ -136,20 +147,24 @@ test("appendTurnRecord grava uma linha JSONL diaria e readTurnRecords faz a leit
   }
 });
 
-test("readTurnRecords ignora uma linha JSONL malformada", async () => {
+test("readTurnRecords ignores a malformed JSONL line", async () => {
   const dir = await tempDir();
   try {
     const record = turnRecord();
     appendTurnRecord(dir, record);
     const [file] = await readdir(join(dir, "telemetry"));
-    await appendFile(join(dir, "telemetry", file), "isto nao e json\n", "utf8");
+    await appendFile(
+      join(dir, "telemetry", file),
+      "this is not json\n",
+      "utf8",
+    );
     assert.deepEqual(readTurnRecords(dir, 0), [record]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("readTurnRecords devolve zero turnos num diretorio vazio sem excecao", async () => {
+test("readTurnRecords returns zero turns in an empty directory without throwing", async () => {
   const dir = await tempDir();
   try {
     assert.deepEqual(readTurnRecords(dir, 0), []);
@@ -158,21 +173,21 @@ test("readTurnRecords devolve zero turnos num diretorio vazio sem excecao", asyn
   }
 });
 
-test("readTurnRecords le registro de dias anteriores dentro de janela larga", async () => {
+test("readTurnRecords reads records from previous days inside a wide window", async () => {
   const dir = await tempDir();
   try {
     const now = Date.now();
-    const antigo = turnRecord({ totalMs: 321, turn: "turn-3-dias" });
-    const quando = new Date(now - 3 * 86_400_000);
+    const oldRecord = turnRecord({ totalMs: 321, turn: "turn-3-days" });
+    const when = new Date(now - 3 * 86_400_000);
     await mkdir(join(dir, "telemetry"), { recursive: true });
     await writeFile(
-      join(dir, "telemetry", telemetryFileName(quando)),
-      `${JSON.stringify({ ...antigo, at: now - 3 * 86_400_000 })}\n`,
+      join(dir, "telemetry", telemetryFileName(when)),
+      `${JSON.stringify({ ...oldRecord, at: now - 3 * 86_400_000 })}\n`,
       "utf8",
     );
     assert.deepEqual(
       readTurnRecords(dir, now - 168 * 3_600_000).map((record) => record.turn),
-      ["turn-3-dias"],
+      ["turn-3-days"],
     );
     assert.deepEqual(readTurnRecords(dir, now - 24 * 3_600_000), []);
   } finally {
@@ -180,7 +195,7 @@ test("readTurnRecords le registro de dias anteriores dentro de janela larga", as
   }
 });
 
-test("readTurnRecords exclui registro fora da janela", async () => {
+test("readTurnRecords excludes a record outside the window", async () => {
   const dir = await tempDir();
   try {
     const now = Date.now();
@@ -201,7 +216,7 @@ test("readTurnRecords exclui registro fora da janela", async () => {
   }
 });
 
-test("formatTelemetryReport resume a janela em texto de chat sem chaves nem crases", () => {
+test("formatTelemetryReport renders the exact chat text", () => {
   const stats = summarizeTurns([
     turnRecord({ totalMs: 100, mcpMs: 10, usage: usage(100, 20) }),
     turnRecord({ totalMs: 200, mcpMs: 20, usage: usage(200, 40) }),
@@ -209,30 +224,130 @@ test("formatTelemetryReport resume a janela em texto de chat sem chaves nem cras
     turnRecord({ totalMs: 400, mcpMs: 40, usage: null }),
   ]);
   const report = formatTelemetryReport(stats, 24);
-  assert.match(report, /janela de 24 horas/);
-  assert.match(report, /Turnos: 4/);
-  assert.match(report, /3 com uso reportado/);
-  assert.match(report, /1 sem uso reportado/);
-  assert.match(report, /Entrada: 3 amostras; p50 200 tokens; p95 300 tokens/);
-  assert.match(report, /Saida: 3 amostras; p50 40 tokens; p95 60 tokens/);
-  assert.match(report, /Duracao do turno: 4 amostras; p50 200 ms; p95 400 ms/);
-  assert.match(report, /Ferramentas MCP: 4 amostras; p50 20 ms; p95 40 ms/);
+  assert.equal(
+    report,
+    [
+      "Telemetry for the last 24 hours",
+      "Turns: 4; 4 model turns; 0 internal turns skipped; 3 with usage reported; 1 without usage",
+      "Context per request: 3 samples; p50 200 tokens; p95 300 tokens",
+      "Uncached input per turn: 3 samples; p50 200 tokens; p95 300 tokens",
+      "Output per turn: 3 samples; p50 40 tokens; p95 60 tokens",
+      "Turn duration: 4 samples; p50 200 ms; p95 400 ms",
+      "MCP tools: 4 samples; p50 20 ms; p95 40 ms",
+    ].join("\n"),
+  );
   assert.equal(report.includes("{"), false);
   assert.equal(report.includes("`"), false);
 });
 
-test("formatTelemetryReport informa o numero de amostras quando nao ha amostra suficiente", () => {
+test("formatTelemetryReport reports zero samples exactly", () => {
   const report = formatTelemetryReport(summarizeTurns([]), 24);
-  assert.match(report, /Turnos: 0/);
-  assert.match(report, /Entrada: sem amostras suficientes \(0 amostras\)/);
-  assert.match(report, /Saida: sem amostras suficientes \(0 amostras\)/);
-  assert.match(
+  assert.equal(
     report,
-    /Duracao do turno: sem amostras suficientes \(0 amostras\)/,
-  );
-  assert.match(
-    report,
-    /Ferramentas MCP: sem amostras suficientes \(0 amostras\)/,
+    [
+      "Telemetry for the last 24 hours",
+      "Turns: 0; 0 model turns; 0 internal turns skipped; 0 with usage reported; 0 without usage",
+      "Context per request: not enough samples (0 samples)",
+      "Uncached input per turn: not enough samples (0 samples)",
+      "Output per turn: not enough samples (0 samples)",
+      "Turn duration: not enough samples (0 samples)",
+      "MCP tools: not enough samples (0 samples)",
+    ].join("\n"),
   );
   assert.doesNotMatch(report, /p50 0/);
+});
+
+test("formatTelemetryReport uses the singular sample word", () => {
+  const report = formatTelemetryReport(
+    summarizeTurns([
+      turnRecord({
+        totalMs: 100,
+        mcpMs: 10,
+        usage: usage(100, 20, 21),
+        requests: 2,
+      }),
+    ]),
+    24,
+  );
+  assert.equal(
+    report,
+    [
+      "Telemetry for the last 24 hours",
+      "Turns: 1; 1 model turns; 0 internal turns skipped; 1 with usage reported; 0 without usage",
+      "Context per request: 1 sample; p50 61 tokens; p95 61 tokens",
+      "Uncached input per turn: 1 sample; p50 100 tokens; p95 100 tokens",
+      "Output per turn: 1 sample; p50 20 tokens; p95 20 tokens",
+      "Turn duration: 1 sample; p50 100 ms; p95 100 ms",
+      "MCP tools: 1 sample; p50 10 ms; p95 10 ms",
+    ].join("\n"),
+  );
+});
+
+test("internal turns do not affect duration or MCP percentiles and are counted as skipped", () => {
+  const internal = (turn: string) =>
+    turnRecord({
+      requests: 0,
+      usage: null,
+      totalMs: 1,
+      mcpMs: 1,
+      turn,
+    });
+  const stats = summarizeTurns([
+    turnRecord({ totalMs: 1000, mcpMs: 100, turn: "model-a" }),
+    turnRecord({ totalMs: 2000, mcpMs: 200, turn: "model-b" }),
+    internal("internal-a"),
+    internal("internal-b"),
+    internal("internal-c"),
+  ]);
+  assert.deepEqual(stats.totalMs, { samples: 2, p50: 1000, p95: 2000 });
+  assert.deepEqual(stats.mcpTotalMs, { samples: 2, p50: 100, p95: 200 });
+  assert.equal(stats.total, 5);
+  assert.equal(stats.model, 2);
+  assert.equal(stats.internal, 3);
+});
+
+test("context per request is input plus cacheRead divided by requests", () => {
+  const stats = summarizeTurns([
+    turnRecord({ usage: usage(100, 20, 21), requests: 2 }),
+  ]);
+  assert.deepEqual(stats.contextPerRequest, { samples: 1, p50: 61, p95: 61 });
+  assert.deepEqual(stats.input, { samples: 1, p50: 100, p95: 100 });
+});
+
+test("readTurnRecords treats a stored record without requests as a model turn", async () => {
+  const dir = await tempDir();
+  try {
+    const now = Date.now();
+    const storedRecord: Partial<TurnRecord> & { at: number } = {
+      ...turnRecord({ turn: "stored-without-requests" }),
+      at: now,
+    };
+    delete storedRecord.requests;
+    await mkdir(join(dir, "telemetry"), { recursive: true });
+    await writeFile(
+      join(dir, "telemetry", telemetryFileName(new Date(now))),
+      `${JSON.stringify(storedRecord)}\n`,
+      "utf8",
+    );
+    const records = readTurnRecords(dir, now - 1_000);
+    assert.equal(records.length, 1);
+    const stats = summarizeTurns(records);
+    assert.equal(stats.model, 1);
+    assert.equal(stats.internal, 0);
+    assert.equal(stats.withUsage, 1);
+    assert.deepEqual(stats.contextPerRequest, {
+      samples: 0,
+      p50: 0,
+      p95: 0,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("commandTelemetry returns the exact invalid-format message", () => {
+  assert.equal(
+    commandTelemetry(".", "abc"),
+    "Invalid format. Use /telemetry [hours], with a whole number from 1 to 168. Example: /telemetry 24.",
+  );
 });
