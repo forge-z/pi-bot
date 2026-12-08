@@ -1,7 +1,7 @@
 import { addAbortListener } from "node:events";
 import { join } from "node:path";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
-import { isStorableMemoryLine } from "./memory.js";
+import { isStorableMemoryLine, MIN_EXCERPT } from "./memory.js";
 import {
   DAILY,
   DAILY_NOTES,
@@ -15,7 +15,6 @@ import { hash, type Store } from "./store.js";
 export const DIGEST_LIMIT = 1_500;
 const DIGEST_KEY = "memory:digest";
 const MAX_BULLETS = 3;
-const MIN_EXCERPT = 8;
 const SECTIONS = ["Mudou hoje", "Atenção"];
 // The citation is the last ` [file: excerpt]` on the line; the body may not be empty.
 const BULLET = /^- (.*\S) \[([^[\]\s:]+): (.+)\]$/u;
