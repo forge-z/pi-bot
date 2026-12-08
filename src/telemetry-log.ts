@@ -10,8 +10,11 @@ export interface PercentileStats {
 
 export interface TurnStats {
   total: number;
-  comUsage: number;
-  semUsage: number;
+  model: number;
+  internal: number;
+  withUsage: number;
+  withoutUsage: number;
+  contextPerRequest: PercentileStats;
   input: PercentileStats;
   output: PercentileStats;
   totalMs: PercentileStats;
@@ -76,10 +79,10 @@ function validStoredRecord(
 export function readTurnRecords(dir: string, sinceMs: number): TurnRecord[] {
   const records: TurnRecord[] = [];
   const today = new Date();
-  // Uma janela aberta (sinceMs = 0) nao pode varrer desde 1970: o leitor
-  // cobre no maximo MAX_READ_DAYS arquivos diarios.
-  const piso = today.getTime() - (MAX_READ_DAYS - 1) * 86_400_000;
-  const first = new Date(Math.max(sinceMs, Math.min(today.getTime(), piso)));
+  // An open window (sinceMs = 0) cannot scan back to 1970: the reader covers
+  // at most MAX_READ_DAYS daily files.
+  const floor = today.getTime() - (MAX_READ_DAYS - 1) * 86_400_000;
+  const first = new Date(Math.max(sinceMs, Math.min(today.getTime(), floor)));
   const days: Date[] = [];
   for (
     let cursor = new Date(first);
@@ -124,19 +127,35 @@ function percentileStats(values: number[]): PercentileStats {
   return { samples: sorted.length, p50: pick(50), p95: pick(95) };
 }
 
+function internalTurn(record: TurnRecord) {
+  return finite(record.requests) && record.requests === 0;
+}
+
 export function summarizeTurns(records: TurnRecord[]): TurnStats {
-  const usages = records.flatMap((record) =>
+  const modelTurns = records.filter((record) => !internalTurn(record));
+  const usages = modelTurns.flatMap((record) =>
     record.usage ? [record.usage] : [],
   );
+  const contextValues = modelTurns.flatMap((record) => {
+    if (!record.usage || !(record.requests > 0)) return [];
+    return [
+      Math.round(
+        (record.usage.input + record.usage.cacheRead) / record.requests,
+      ),
+    ];
+  });
   return {
     total: records.length,
-    comUsage: usages.length,
-    semUsage: records.length - usages.length,
+    model: modelTurns.length,
+    internal: records.length - modelTurns.length,
+    withUsage: usages.length,
+    withoutUsage: modelTurns.length - usages.length,
+    contextPerRequest: percentileStats(contextValues),
     input: percentileStats(usages.map((usage) => usage.input)),
     output: percentileStats(usages.map((usage) => usage.output)),
-    totalMs: percentileStats(records.map((record) => record.totalMs)),
+    totalMs: percentileStats(modelTurns.map((record) => record.totalMs)),
     mcpTotalMs: percentileStats(
-      records.map((record) => record.mcpCalls.totalMs),
+      modelTurns.map((record) => record.mcpCalls.totalMs),
     ),
   };
 }
@@ -146,26 +165,26 @@ function metric(value: number) {
 }
 
 function sampleCount(samples: number) {
-  return samples === 1 ? "1 amostra" : `${samples} amostras`;
+  return samples === 1 ? "1 sample" : `${samples} samples`;
 }
 
 function metricLine(label: string, stats: PercentileStats, unit: string) {
-  if (!stats.samples)
-    return `${label}: sem amostras suficientes (${sampleCount(0)})`;
+  if (!stats.samples) return `${label}: not enough samples (${sampleCount(0)})`;
   return `${label}: ${sampleCount(stats.samples)}; p50 ${metric(stats.p50)} ${unit}; p95 ${metric(stats.p95)} ${unit}`;
 }
 
 export function formatTelemetryReport(
   stats: TurnStats,
-  janelaHoras: number,
+  windowHours: number,
 ): string {
   return [
-    `Telemetria da janela de ${metric(janelaHoras)} horas`,
-    `Turnos: ${stats.total}; ${stats.comUsage} com uso reportado; ${stats.semUsage} sem uso reportado`,
-    metricLine("Entrada", stats.input, "tokens"),
-    metricLine("Saida", stats.output, "tokens"),
-    metricLine("Duracao do turno", stats.totalMs, "ms"),
-    metricLine("Ferramentas MCP", stats.mcpTotalMs, "ms"),
+    `Telemetry for the last ${metric(windowHours)} hours`,
+    `Turns: ${stats.total}; ${stats.model} model turns; ${stats.internal} internal turns skipped; ${stats.withUsage} with usage reported; ${stats.withoutUsage} without usage`,
+    metricLine("Context per request", stats.contextPerRequest, "tokens"),
+    metricLine("Uncached input per turn", stats.input, "tokens"),
+    metricLine("Output per turn", stats.output, "tokens"),
+    metricLine("Turn duration", stats.totalMs, "ms"),
+    metricLine("MCP tools", stats.mcpTotalMs, "ms"),
   ].join("\n");
 }
 
@@ -182,7 +201,7 @@ export function parseTelemetryHours(argument: string) {
 export function commandTelemetry(dir: string, argument: string): string {
   const hours = parseTelemetryHours(argument);
   if (hours === undefined)
-    return `Formato inválido. Use /telemetria [horas], com horas inteiro de 1 a ${TELEMETRY_MAX_HOURS}. Exemplo: /telemetria ${TELEMETRY_DEFAULT_HOURS}.`;
+    return `Invalid format. Use /telemetry [hours], with a whole number from 1 to ${TELEMETRY_MAX_HOURS}. Example: /telemetry ${TELEMETRY_DEFAULT_HOURS}.`;
   const sinceMs = Date.now() - hours * HOUR_MS;
   return formatTelemetryReport(
     summarizeTurns(readTurnRecords(dir, sinceMs)),
