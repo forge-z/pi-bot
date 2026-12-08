@@ -50,6 +50,8 @@ async function fixture({
       await onCuration?.();
       return fauxAssistantMessage(
         [
+          // Every item quotes a user message, so the line filters below are
+          // what keeps the duplicate and the operational entries out.
           fauxToolCall("edit_memory", {
             durable: [
               "Prefers tea",
@@ -57,8 +59,10 @@ async function fixture({
               "Balance: $100",
               "Tool error: failed",
               "Token count: 300",
-            ],
-            daily: ["Met Alice about the launch", "Rate limit reached"],
+            ].map((text) => ({ text, quote: "I prefer tea" })),
+            daily: ["Met Alice about the launch", "Rate limit reached"].map(
+              (text) => ({ text, quote: "I met Alice about the launch" }),
+            ),
           }),
         ],
         { stopReason: "toolUse" },
@@ -232,7 +236,13 @@ test("resumes a staged multi-file edit on restart without calling the model or d
   await writeFile(external, "Keep unchanged.");
   await mkdir(f.memoryDir);
   f.onCuration(() => symlink(external, join(f.memoryDir, DAY)));
-  for (let n = 1; n <= 3; n++) await f.send(n, `new detail ${n}`);
+  // The curator's items quote the first two messages.
+  const sent = [
+    "I prefer tea.",
+    "I met Alice about the launch.",
+    "new detail 3",
+  ];
+  for (let n = 1; n <= 3; n++) await f.send(n, sent[n - 1]!);
   f.advance(IDLE);
   await f.app.memory!.tick();
   assert.equal(f.curated[0]?.model, "cheap");
