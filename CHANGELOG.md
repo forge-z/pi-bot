@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Sandbox code tasks take their write policy, allowlist environment variable, and launcher exit-code path from `sandbox_code_task` configuration. The shipped sandbox keeps its write approval and its legacy repository allowlist fallback.
 - `/telemetria` was renamed to `/telemetry`; the telemetry report is in English, internal turns are excluded from its metrics, and context per request is shown.
 - Updated the agent runtime to [Pi v1.8.0](https://github.com/earendil-works/pi/releases/tag/v1.8.0): `pi-ai`, `pi-durable`, and `chord` 1.8.0. `pi-durable` 1.8.0 migrates `durable.sqlite` to SQLite schema 3, which stores task and document kinds, request IDs and keys as plain text. The migration runs on the first boot with the new image; an earlier image cannot open that ledger.
 - Updated the agent runtime to [Pi v1.7.0](https://github.com/earendil-works/pi/releases/tag/v1.7.0): `pi-ai`, `pi-durable`, and `chord` 1.7.0. `pi-durable` 1.7.0 only adds `usage.imageOutput` to its usage totals. The Pi v1.7.0 catalog replaces the retired `qwen4-max-preview` with `qwen4-max` and moves the `cloudflare-workers-ai`/`cloudflare-ai-gateway` default to `@cf/zai-org/glm-5.3`; a saved conversation keeps its model.

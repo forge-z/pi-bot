@@ -222,17 +222,24 @@ async_jobs:
 # async_jobs manifest above that polls the result. `exec` is the dispatch call,
 # rendered with environment variables, `${job_id}` and `${payload}` (the JSON
 # parameter object). Unset ids are filled by that manifest's `discover` steps.
-# `allow` filters one parameter. Swapping sandbox = editing this block and
-# the manifest, not code.
+# `allow` filters one parameter. To use another sandbox, configure this block
+# and a separate async_jobs manifest for its status reads.
+# Freestyle example: exec.tool is tools.freestyle.vms.exec. In exec.args use
+# command instead of cmd, timeoutMs instead of timeoutSeconds, and stdin with
+# ${payload}. Set exec.exitCodePath to statusCode and policy.writes to optional.
 sandbox_code_task:
   tool: sandbox_code_task
-  description: "For long-running code tasks the user authorizes with write access, call this tool once with writes=true. It requests approval in chat before the task starts and delivers the result automatically without model polling. Do not use it for read-only tasks."
+  description: "Run long-running code tasks in the sandbox and receive the result in this topic."
   job: "internal.instabox.codeTask"
   goal: prompt
   idPrefix: "cj-"
   server: executor
-  exec:
+  policy:
+    writes: required
+    readonlyMessage: "The shared Instabox does not accept read-only tasks. No task started. Do not switch to writes=true without user authorization to run with write access."
+  exec: &sandbox_default_exec
     tool: "tools.instabox.machines.exec"
+    exitCodePath: exitCode
     args:
       accountId: "${INSTABOX_ACCOUNT_ID}"
       input:
@@ -240,11 +247,20 @@ sandbox_code_task:
         cmd: "bash ~/bin/start-job.sh ${job_id}"
         timeoutSeconds: 15
         stdin: "${payload}"
+  # Tracks the shipped launcher across the recursive config merge. A local
+  # exec block declares its own policy. Set writes: required there to keep it.
+  defaultExec: *sandbox_default_exec
   allow:
     field: repo
+    patterns: ""
+    env: &sandbox_allowlist_env SANDBOX_REPO_ALLOWLIST
     # Comma-separated. `owner/*` matches that owner. Empty until the operator
-    # sets `patterns` in $DATA_DIR/config.yaml or INSTABOX_REPO_ALLOWLIST.
-    # Nothing is allowed until one of those is set. A set env var wins.
+    # sets `patterns` in $DATA_DIR/config.yaml or the variable named by `env`.
+    # A nonempty env override wins. With no `env` or with the replacement
+    # name, older installations can still use the legacy variable.
+    legacyEnv:
+      name: INSTABOX_REPO_ALLOWLIST
+      replacement: *sandbox_allowlist_env
   parameters:
     type: object
     required: [repo, agent, prompt]
@@ -270,7 +286,7 @@ sandbox_code_task:
         description: "Optional base or target branch (default agent/<jobId>)"
       writes:
         type: boolean
-        description: "Set to true only when the user authorizes write access. The bot requests approval before starting. Omitting this field or setting it to false is rejected."
+        description: "Set to true only when the user authorizes write access. The bot requests approval before starting."
 
 # Eyes on an inbound message that starts a turn. The reaction waits this many
 # milliseconds. A reply that is sent first cancels it, so a fast chat stays
