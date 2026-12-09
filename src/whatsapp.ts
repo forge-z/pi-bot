@@ -7,6 +7,7 @@ import { mkdir, readdir, readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import qrcode from "qrcode-terminal";
 import lockfile from "proper-lockfile";
+import type { WAVersion } from "@whiskeysockets/baileys";
 import {
   ChannelNotSent,
   ChannelOffline,
@@ -20,6 +21,9 @@ import { TEXT_DOCUMENT_UNSUPPORTED } from "./text-document.js";
 
 /** Baileys `DisconnectReason.loggedOut`. The session must be paired again. */
 const WHATSAPP_LOGGED_OUT = 401;
+const WA_VERSION_TIMEOUT_MS = 5000;
+const WA_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+const WA_VERSION_RETRY_MS = 60 * 1000;
 /** Echo ids kept across a restart. Older than this, a redelivery is a new message. */
 const SENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SENT_CAP = 200;
@@ -614,18 +618,67 @@ function retryBody(
   return undefined;
 }
 
+type FetchBaileysVersion = () => Promise<{
+  version: WAVersion;
+  isLatest: boolean;
+}>;
+
+const waVersionCache = new WeakMap<
+  FetchBaileysVersion,
+  { expiresAt: number; version: Promise<WAVersion | undefined> }
+>();
+
+async function fetchWhatsAppWebVersion(fetchVersion: FetchBaileysVersion) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), WA_VERSION_TIMEOUT_MS);
+    });
+    const result = await Promise.race([fetchVersion(), deadline]);
+    if (result?.isLatest) return result.version;
+  } catch {
+    // The fallback also covers fetchers that reject instead of returning isLatest.
+  } finally {
+    clearTimeout(timer);
+  }
+  console.warn(
+    "WhatsApp: could not fetch the WhatsApp Web version; using the embedded version.",
+  );
+  return undefined;
+}
+
+function cachedWhatsAppWebVersion(fetchVersion: FetchBaileysVersion) {
+  const cached = waVersionCache.get(fetchVersion);
+  if (cached && Date.now() < cached.expiresAt) return cached.version;
+
+  const version = fetchWhatsAppWebVersion(fetchVersion).then((value) => {
+    lookup.expiresAt =
+      Date.now() + (value ? WA_VERSION_TTL_MS : WA_VERSION_RETRY_MS);
+    return value;
+  });
+  // Share the in-flight lookup with any socket opening at the same time.
+  const lookup = { version, expiresAt: Infinity };
+  waVersionCache.set(fetchVersion, lookup);
+  return version;
+}
+
 async function openBaileysSocket(
   sessionDir: string,
   resend: (
     id: string | null | undefined,
   ) => Record<string, unknown> | undefined,
+  fetchVersion?: FetchBaileysVersion,
 ): Promise<WaSocket> {
   const baileys = await import("@whiskeysockets/baileys");
   const { state, saveCreds } = await baileys.useMultiFileAuthState(sessionDir);
+  const version = await cachedWhatsAppWebVersion(
+    fetchVersion ?? baileys.fetchLatestBaileysVersion,
+  );
   const logger = silentLogger();
   const sock = baileys.makeWASocket({
     auth: state,
     logger,
+    ...(version ? { version } : {}),
     printQRInTerminal: false,
     browser: ["Pi Agent", "Chrome", "120.0.0"],
     syncFullHistory: false,
@@ -743,6 +796,7 @@ interface WhatsAppGatewayOptions {
   allowed: readonly string[];
   onMessage: (message: InboundMessage) => Promise<void>;
   socketFactory?: WaSocketFactory;
+  fetchBaileysVersion?: FetchBaileysVersion;
   /** Called with the QR text. Defaults to printing a terminal QR. */
   onQr?: (qr: string) => void;
   onCode?: (code: string) => void;
@@ -803,6 +857,8 @@ export class WhatsAppGateway implements Channel {
   /** When each sent id was remembered, so a restart can drop expired ones. */
   private sentAt = new Map<string, number>();
   private reconnecting = false;
+  private sawQrOrOpen = false;
+  private warnedEarlyRefusal = false;
   /** In-flight ingest per chat, so one upsert batch stays in arrival order. */
   private inboundTails = new Map<string, Promise<void>>();
   private codeRequested = false;
@@ -1042,8 +1098,10 @@ export class WhatsAppGateway implements Channel {
     const socket = await (
       this.options.socketFactory ??
       (() =>
-        openBaileysSocket(this.options.sessionDir, (id) =>
-          this.retryMessage(id),
+        openBaileysSocket(
+          this.options.sessionDir,
+          (id) => this.retryMessage(id),
+          this.options.fetchBaileysVersion,
         ))
     )();
     if (this.closed) {
@@ -1052,7 +1110,9 @@ export class WhatsAppGateway implements Channel {
     }
     this.socket = socket;
     this.connected = false;
+    this.sawQrOrOpen = false;
     socket.ev.on("connection.update", (update) => {
+      if (this.socket !== socket) return;
       void this.onConnection(update).catch((error) => {
         const detail = error instanceof Error ? error.message : "unknown";
         console.error(
@@ -1087,6 +1147,10 @@ export class WhatsAppGateway implements Channel {
   }
 
   private async onConnection(update: WaConnectionUpdate) {
+    if (update.qr || update.connection === "open") {
+      this.sawQrOrOpen = true;
+      this.warnedEarlyRefusal = false;
+    }
     if (update.qr) {
       (this.options.onQr ?? printQr)(update.qr);
       await this.maybePairingCode();
@@ -1106,11 +1170,18 @@ export class WhatsAppGateway implements Channel {
       this.options.onOpen?.();
       return;
     }
-    if (update.connection !== "close") return;
+    if (update.connection !== "close" || this.closed) return;
     this.connected = false;
     const code = update.lastDisconnect?.error?.output?.statusCode;
+    const earlyRefusal = code === 405 && !this.sawQrOrOpen;
+    if (earlyRefusal && !this.warnedEarlyRefusal) {
+      console.error(
+        "WhatsApp: the server refused the connection before showing a QR (405). The WhatsApp Web version may be outdated; update the bot.",
+      );
+    }
+    this.warnedEarlyRefusal = earlyRefusal;
     if (code === WHATSAPP_LOGGED_OUT) {
-      if (this.closed || this.retiring || this.waitingForPair) return;
+      if (this.retiring || this.waitingForPair) return;
       this.retiring = true;
       this.waitingForPair = true;
       this.reconnecting = false;
@@ -1126,7 +1197,6 @@ export class WhatsAppGateway implements Channel {
       void this.finishLogout();
       return;
     }
-    if (this.closed) return;
     this.scheduleReconnect();
   }
 

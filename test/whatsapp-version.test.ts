@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, beforeEach, test, type TestContext } from "node:test";
+import { WhatsAppGateway, type WaSocket } from "../src/whatsapp.js";
+
+const socketOptions: Array<{ version?: [number, number, number] }> = [];
+
+export function makeWASocket(
+  options: (typeof socketOptions)[number],
+): WaSocket {
+  socketOptions.push(options);
+  return { ev: { on() {} }, sendMessage: async () => undefined };
+}
+
+export async function useMultiFileAuthState() {
+  return { state: {}, saveCreds() {} };
+}
+
+export async function fetchLatestBaileysVersion(): Promise<never> {
+  throw new Error("Expected an injected version fetcher");
+}
+
+// Replace the Baileys I/O boundary while exercising the gateway's real opener.
+const baileysStub = `data:text/javascript,${encodeURIComponent(
+  `export { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion } from ${JSON.stringify(import.meta.url)}`,
+)}`;
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@whiskeysockets/baileys")
+      return { shortCircuit: true, url: baileysStub };
+    return nextResolve(specifier, context);
+  },
+});
+after(() => hooks.deregister());
+beforeEach(() => {
+  socketOptions.length = 0;
+});
+
+type FetchVersion = () => Promise<{
+  version: [number, number, number];
+  isLatest: boolean;
+}>;
+
+async function createGateway(
+  t: TestContext,
+  fetchBaileysVersion: FetchVersion,
+) {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-version-"));
+  const options = {
+    sessionDir: join(dir, "auth"),
+    allowed: [],
+    onMessage: async () => {},
+    fetchBaileysVersion,
+  };
+  const gateway = new WhatsAppGateway(options);
+  t.after(async () => {
+    await gateway.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  return gateway;
+}
+
+test("the Baileys socket uses the fetched WhatsApp Web version", async (t) => {
+  const gateway = await createGateway(t, async () => ({
+    version: [2, 3000, 1058029178],
+    isLatest: true,
+  }));
+  await gateway.start();
+  assert.deepEqual(socketOptions.at(-1)?.version, [2, 3000, 1058029178]);
+});
+
+test("socket openings share the fetched version for six hours", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const fetchVersion = t.mock.fn<FetchVersion>(async () => ({
+    version: [2, 3000, 1058029178],
+    isLatest: true,
+  }));
+  const first = await createGateway(t, fetchVersion);
+  const second = await createGateway(t, fetchVersion);
+  await first.start();
+  t.mock.timers.tick(6 * 60 * 60 * 1000 - 1);
+  await second.start();
+  assert.deepEqual(
+    socketOptions.map(({ version }) => version),
+    [
+      [2, 3000, 1058029178],
+      [2, 3000, 1058029178],
+    ],
+  );
+  assert.equal(fetchVersion.mock.callCount(), 1);
+
+  t.mock.timers.tick(1);
+  await second.start();
+  assert.equal(fetchVersion.mock.callCount(), 2);
+});
+
+const fallbackWarning =
+  "WhatsApp: could not fetch the WhatsApp Web version; using the embedded version.";
+
+const failedFetches: Record<string, FetchVersion> = {
+  rejects: async () => {
+    throw new Error("lookup failed");
+  },
+  "returns isLatest false": async () => ({
+    version: [2, 3000, 1],
+    isLatest: false,
+  }),
+};
+
+for (const [result, fail] of Object.entries(failedFetches)) {
+  test(`uses the embedded version and warns once when the fetcher ${result}`, async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const fetchVersion = t.mock.fn(fail);
+    const gateway = await createGateway(t, fetchVersion);
+    await gateway.start();
+    await gateway.start();
+    assert.equal(socketOptions.length, 2);
+    assert.ok(socketOptions.every((options) => !("version" in options)));
+    assert.deepEqual(
+      warn.mock.calls.map(({ arguments: args }) => args),
+      [[fallbackWarning]],
+    );
+    assert.equal(fetchVersion.mock.callCount(), 1);
+  });
+}
+
+test("uses the embedded version after five seconds and warns once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const warn = t.mock.method(console, "warn", () => {});
+  let startLookup!: () => void;
+  const started = new Promise<void>((resolve) => {
+    startLookup = resolve;
+  });
+  let finishLookup!: (result: Awaited<ReturnType<FetchVersion>>) => void;
+  const lookup = new Promise<Awaited<ReturnType<FetchVersion>>>((resolve) => {
+    finishLookup = resolve;
+  });
+  const fetchVersion = t.mock.fn<FetchVersion>(() => {
+    startLookup();
+    return lookup;
+  });
+  const gateway = await createGateway(t, fetchVersion);
+  const opening = gateway.start();
+  await Promise.race([opening, started]);
+  assert.equal(fetchVersion.mock.callCount(), 1);
+  t.mock.timers.tick(4999);
+  assert.equal(socketOptions.length, 0);
+  t.mock.timers.tick(1);
+  await opening;
+  finishLookup({ version: [2, 3000, 1], isLatest: true });
+  await gateway.start();
+  assert.equal(socketOptions.length, 2);
+  assert.ok(socketOptions.every((options) => !("version" in options)));
+  assert.deepEqual(
+    warn.mock.calls.map(({ arguments: args }) => args),
+    [[fallbackWarning]],
+  );
+  assert.equal(fetchVersion.mock.callCount(), 1);
+});
