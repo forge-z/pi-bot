@@ -96,7 +96,7 @@ async function pairChild() {
             for (const listener of connection)
               listener({
                 connection: "close",
-                lastDisconnect: { error: { output: { statusCode: 408 } } },
+                lastDisconnect: { error: { output: { statusCode: 405 } } },
               });
             return;
           }
@@ -628,6 +628,62 @@ test("a normal socket close (428) keeps a referenced reconnect timer", async () 
     await gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+const earlyRefusal =
+  "WhatsApp: the server refused the connection before showing a QR (405). The WhatsApp Web version may be outdated; update the bot.";
+
+test("an early 405 logs once per failure streak and keeps reconnecting", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-early-405-"));
+  const error = t.mock.method(console, "error", () => {});
+  const made: ReturnType<typeof socketHarness>[] = [];
+  const scheduled: Array<() => void> = [];
+  const gateway = new WhatsAppGateway({
+    sessionDir: join(dir, "auth"),
+    allowed: [],
+    onMessage: async () => {},
+    onQr: () => {},
+    quiet: true,
+    socketFactory: () => {
+      const harness = socketHarness();
+      made.push(harness);
+      return harness.socket;
+    },
+    schedule: (run, ms) => {
+      assert.equal(ms, 2000);
+      scheduled.push(run);
+    },
+  });
+  t.after(async () => {
+    await gateway.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const logged = () => error.mock.calls.map(({ arguments: args }) => args);
+
+  await gateway.start();
+  made[0].close(405);
+  assert.deepEqual(logged(), [[earlyRefusal]]);
+  assert.equal(gateway.live, true);
+  scheduled.shift()!();
+  await tick();
+  made[1].close(405);
+  assert.deepEqual(logged(), [[earlyRefusal]]);
+  assert.equal(scheduled.length, 1);
+  scheduled.shift()!();
+  await tick();
+  made[2].qr("qr");
+  made[2].close(405);
+  assert.deepEqual(logged(), [[earlyRefusal]]);
+  scheduled.shift()!();
+  await tick();
+  made[3].open();
+  made[3].close(405);
+  assert.deepEqual(logged(), [[earlyRefusal]]);
+  scheduled.shift()!();
+  await tick();
+  made[4].close(405);
+  assert.deepEqual(logged(), [[earlyRefusal], [earlyRefusal]]);
+  assert.equal(scheduled.length, 1);
 });
 
 test("the gateway reconnects, and a logout waits for a new QR instead of exiting", async () => {
@@ -1244,6 +1300,7 @@ test("pairing stays up after stdin closes and the first socket drops", async () 
     assert.equal(code, 0, `${stdout}\n${stderr}`);
     assert.match(stdout, /QR/);
     assert.match(stdout, /PAIRED/);
+    assert.ok(stderr.includes(earlyRefusal));
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     if (child.pid)
