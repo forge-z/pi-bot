@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
+import { parse } from "yaml";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Runtime } from "./runtime.js";
 import {
@@ -9,8 +11,12 @@ import {
   resolveTemplates,
   sandboxCall,
 } from "./discover.js";
-import { findRole, loadHarnessConfig } from "./harness-config.js";
-import { renderTemplate } from "./job-manifest.js";
+import {
+  findRole,
+  loadHarnessConfig,
+  userConfigPath,
+} from "./harness-config.js";
+import { readPath, renderTemplate } from "./job-manifest.js";
 import { McpNotSentError, PolicyError } from "./mcp.js";
 import {
   classifyExecutorCall,
@@ -42,13 +48,44 @@ interface Task {
   idPrefix?: string;
   goal?: string;
   parameters: TSchema;
-  exec: { tool: string; args?: Record<string, unknown> };
-  allow?: { field: string; patterns?: string; default?: string };
+  exec: { tool: string; args?: Record<string, unknown>; exitCodePath?: string };
+  defaultExec?: Task["exec"];
+  allow?: {
+    field: string;
+    patterns?: string;
+    default?: string;
+    env?: string;
+    legacyEnv?: { name: string; replacement: string };
+  };
+  policy?: { writes?: "required" | "optional"; readonlyMessage?: string };
   readonly?: { env?: string; command?: string; prompt?: string };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+const localPolicies = new WeakMap<object, Task["policy"]>();
+
+/** An explicit exec block can carry its own policy without inheriting the example's. */
+function taskPolicy(task: Task, env: Env): Task["policy"] {
+  // The shipped YAML aliases exec. The harness replaces that object only when
+  // it accepts an override for the launcher, even if the override is partial.
+  if (!task.defaultExec || task.exec === task.defaultExec) return task.policy;
+  if (localPolicies.has(task)) return localPolicies.get(task);
+  let policy = task.policy;
+  try {
+    const config: unknown = parse(readFileSync(userConfigPath(env), "utf8"));
+    const local = isRecord(config) ? config.sandbox_code_task : undefined;
+    if (isRecord(local) && isRecord(local.exec))
+      policy = isRecord(local.policy)
+        ? (local.policy as Task["policy"])
+        : undefined;
+  } catch {
+    // The harness has already handled missing or invalid configuration.
+  }
+  localPolicies.set(task, policy);
+  return policy;
 }
 
 /** The config block, or undefined when it is incomplete. */
@@ -66,6 +103,7 @@ function readTask(env: Env): Task | undefined {
     return undefined;
   return {
     ...task,
+    policy: taskPolicy(task, env),
     parameters: isRecord(task.parameters)
       ? (task.parameters as TSchema)
       : Type.Object({}),
@@ -76,13 +114,6 @@ function readTask(env: Env): Task | undefined {
   };
 }
 
-function isInstabox(task: Task): boolean {
-  return (
-    task.job === "internal.instabox.codeTask" ||
-    /^(?:tools\.)?instabox\.machines\.exec$/.test(task.exec.tool)
-  );
-}
-
 /**
  * System-prompt line while the long-task tool is actually registered.
  * The name comes from config. An incomplete block hides both the tool and this line.
@@ -90,9 +121,11 @@ function isInstabox(task: Task): boolean {
 export function sandboxTaskSteer(env: Env = process.env): string | undefined {
   const task = readTask(env);
   if (!task) return;
-  if (isInstabox(task))
-    return `For a long-running code task the user authorizes to run with write access, call ${task.tool} once with writes=true and wait for approval. Never poll that work in a loop. Do not use this tool for read-only work.`;
-  return `For anything long-running, or when the user asks to be told when it finishes ("avise quando terminar"), call ${task.tool} once. Never poll that work in a loop.`;
+  const instruction =
+    task.policy?.writes === "required"
+      ? `For a long-running code task the user authorizes to run with write access, call ${task.tool} once with writes=true and wait for approval. Never poll that work in a loop. Do not use this tool for read-only work.`
+      : `For anything long-running, or when the user asks to be told when it finishes ("avise quando terminar"), call ${task.tool} once. Never poll that work in a loop.`;
+  return [task.description, instruction].filter(Boolean).join(" ");
 }
 
 /** The registered long-task tool's name, when that tool is available this run. */
@@ -119,8 +152,14 @@ export function isAllowed(value: string, patterns = ""): boolean {
 
 function allowPatterns(allow: Task["allow"], env: Env): string {
   if (!allow) return "";
-  const override = env.INSTABOX_REPO_ALLOWLIST?.trim();
+  const name = typeof allow.env === "string" ? allow.env.trim() : "";
+  const override = name ? env[name]?.trim() : undefined;
   if (override) return override;
+  const legacy = allow.legacyEnv;
+  if (legacy && (!name || name === legacy.replacement)) {
+    const fallback = env[legacy.name]?.trim();
+    if (fallback) return fallback;
+  }
   const rendered = String(
     renderTemplate(allow.patterns ?? "", env) ?? "",
   ).trim();
@@ -564,7 +603,14 @@ async function dispatchJob(
         return outcome.deterministic
           ? failed(outcome.message)
           : { text: prefix + JOB_INDETERMINATE };
-      const exitCode = commandExitCode(outcome.value);
+      const { exitCodePath } = task.exec;
+      const exitCode = commandExitCode(
+        typeof exitCodePath === "string" &&
+          exitCodePath &&
+          exitCodePath !== "exitCode"
+          ? { exitCode: readPath(outcome.value, exitCodePath) }
+          : outcome.value,
+      );
       if (exitCode !== undefined && exitCode !== 0) {
         const record = isRecord(outcome.value) ? outcome.value : {};
         const detail = [record.stderr, record.stdout]
@@ -651,7 +697,7 @@ export function createSandboxCodeTaskTool(
         : {}),
     },
   };
-  const instabox = isInstabox(task);
+  const writesRequired = task.policy?.writes === "required";
   const patterns = allowPatterns(task.allow, env);
   const executor = (env.ASYNC_JOB_EXECUTOR ?? "").trim() || "executor";
   const usesSandbox =
@@ -694,11 +740,14 @@ export function createSandboxCodeTaskTool(
 
   return defineTool({
     name: task.tool,
-    description:
+    description: [
       task.description ??
-      (instabox
-        ? "Run code tasks with write access on Instabox. Use writes=true only with user authorization; starting the task requires approval in chat. Do not use for read-only tasks."
-        : 'For any task that may take more than about 60 seconds or when asked to "let me know when it finishes", call this tool once. Do not poll in a loop. Starting the task does not block the conversation; the result arrives automatically. Use writes=true only for pushing, opening a pull request, or commenting (approval is required before the task starts). Otherwise, the task is read-only.'),
+        'For any task that may take more than about 60 seconds or when asked to "let me know when it finishes", call this tool once. Do not poll in a loop. The result arrives automatically.',
+      writesRequired &&
+        "Use writes=true only with user authorization. The bot requests approval in chat before the task starts. Do not use it for read-only tasks.",
+    ]
+      .filter(Boolean)
+      .join(" "),
     parameters,
     replay: "safe",
     execute: async (
@@ -749,16 +798,16 @@ export function createSandboxCodeTaskTool(
           error: `Value "${allowedValue}" is not allowed by policy (${patterns}).`,
         });
 
-      if (instabox && input.writes !== true)
-        return {
-          output: [
-            {
-              type: "text" as const,
-              text: "The shared Instabox does not accept read-only tasks. No task started. Do not switch to writes=true without user authorization to run with write access.",
-            },
-          ],
+      if (writesRequired && input.writes !== true) {
+        const message = task.policy?.readonlyMessage;
+        return asToolResult({
+          text:
+            typeof message === "string"
+              ? message
+              : "This sandbox does not accept read-only tasks. No task started. Do not switch to writes=true without user authorization to run with write access.",
           isError: true,
-        };
+        });
+      }
 
       const gateway = app.options.gateway as { callDirect?: Call };
       if (!gateway?.callDirect)

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import ts from "typescript";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
@@ -759,6 +760,228 @@ const FREESTYLE_CONFIG = [
   "",
 ].join("\n");
 
+const ACME_CONFIG = [
+  "async_jobs:",
+  "  acme_status:",
+  "    tool: internal.acme.codeTask",
+  "    server: executor",
+  "    dispatch:",
+  "      mode: immediate",
+  "    observe:",
+  "      mode: poll",
+  "      tool: tools.acme.box.readFile",
+  "      args:",
+  "        accountId: worker-test",
+  "        input:",
+  '          path: "/srv/worker/status/${id}/status.json"',
+  "      statePath: state",
+  "      resultPath: result",
+  "sandbox_code_task:",
+  "  tool: acme_code_task",
+  "  description: Run code tasks on a worker.",
+  "  job: internal.acme.codeTask",
+  "  server: executor",
+  "  allow: null",
+  "  exec:",
+  "    tool: tools.acme.box.exec",
+  "    args:",
+  "      accountId: null",
+  "      input:",
+  "        id: null",
+  "        cmd: null",
+  "        timeoutSeconds: null",
+  '        command: "start-task ${job_id}"',
+  "        timeoutMs: 15000",
+  '        stdin: "${payload}"',
+  "",
+].join("\n");
+
+test("required writes policy refuses read-only tasks on a configured sandbox before dispatch", async () => {
+  const message = "This worker requires write access. No task started.";
+  const f = await createFixture(
+    {},
+    ACME_CONFIG +
+      `  policy:\n    writes: required\n    readonlyMessage: ${message}\n`,
+  );
+  try {
+    const convId = await f.app.create("Read-only");
+    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+    for (const writes of [{}, { writes: false }]) {
+      const result = await tool.execute(
+        { repo: "example/app", agent: "pi", prompt: "review", ...writes },
+        { conversationId: convId } as unknown as ToolExecutionApi,
+        context,
+      );
+      assert.equal(getText(result), message);
+      assert.equal(result.isError, true);
+    }
+    assert.match(
+      tool.description,
+      /^Run code tasks on a worker\. .*writes=true/,
+    );
+    assert.match(
+      sandboxTaskSteer(f.env) ?? "",
+      /call acme_code_task once with writes=true/,
+    );
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.app.mcpCalls!.interactions(convId).length, 0);
+    assert.equal(jobCount(f.app, convId), 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("an ignored config cannot relax the shipped sandbox policy", async () => {
+  const f = await createFixture(
+    {},
+    `skills:\n  always: invalid\n${ACME_CONFIG}`,
+  );
+  try {
+    const convId = await f.app.create("Read-only");
+    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+    const result = await tool.execute(
+      { repo: "example/app", agent: "pi", prompt: "review" },
+      { conversationId: convId } as unknown as ToolExecutionApi,
+      context,
+    );
+    assert.equal(result.isError, true);
+    assert.match(getText(result), /does not accept read-only tasks/);
+    assert.equal(f.calls.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const [name, policy] of [
+  ["optional writes policy", "  policy:\n    writes: optional\n"],
+  ["a legacy block with no policy", ""],
+]) {
+  test(`${name} uses the configured description and accepts tasks without writes`, async () => {
+    const f = await createFixture({}, ACME_CONFIG + policy);
+    try {
+      const convId = await f.app.create("Read-only");
+      const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+      const steer = sandboxTaskSteer(f.env);
+      assert.equal(tool.description, "Run code tasks on a worker.");
+      assert.match(steer ?? "", /Run code tasks on a worker\./);
+      assert.match(steer ?? "", /call acme_code_task once\. Never poll/);
+      assert.doesNotMatch(steer ?? "", /writ|read-only/i);
+      const result = await tool.execute(
+        { repo: "example/app", agent: "pi", prompt: "review" },
+        { conversationId: convId } as unknown as ToolExecutionApi,
+        context,
+      );
+      assert.equal(JSON.parse(getText(result)).status, "dispatched");
+      assert.equal(f.app.mcpCalls!.interactions(convId).length, 0);
+      assert.deepEqual(
+        f.calls.map(({ tool }) => tool),
+        ["execute"],
+      );
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+for (const { name, path, payload } of [
+  {
+    name: "exitCodePath reads statusCode from the launcher payload",
+    path: "statusCode",
+    payload: { statusCode: 3, stderr: "err", stdout: "ok" },
+  },
+  {
+    name: "an absent exitCodePath still reads exitCode from the launcher payload",
+    path: "null",
+    payload: {
+      stdout: "ok",
+      stderr: "err",
+      exitCode: 3,
+      timedOut: false,
+      truncated: false,
+      oomKilled: false,
+    },
+  },
+]) {
+  test(name, async () => {
+    const f = await createFixture(
+      {},
+      ACME_CONFIG.replace(
+        "    tool: tools.acme.box.exec\n",
+        `    tool: tools.acme.box.exec\n    exitCodePath: ${path}\n`,
+      ),
+    );
+    try {
+      const convId = await f.app.create("Launcher fails");
+      const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+      f.setCallDirectHandler(async () => executorCompleted(payload));
+      const result = await tool.execute(
+        { repo: "example/app", agent: "pi", prompt: "review" },
+        { conversationId: convId } as unknown as ToolExecutionApi,
+        context,
+      );
+      assert.deepEqual(JSON.parse(getText(result)), {
+        error: "Failed to start the task: err\nok",
+      });
+      const row = f.app.store.get<{ outcome: string | null }>(
+        "SELECT outcome FROM pending_jobs WHERE conversation_id=?",
+        convId,
+      );
+      assert.equal(row?.outcome, "dispatch_error");
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test("another sandbox manifest polls the status file at its configured path", async () => {
+  const f = await createFixture({}, ACME_CONFIG);
+  try {
+    const convId = await f.app.create("Alternate status path");
+    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+    const result = await tool.execute(
+      { repo: "example/app", agent: "pi", prompt: "review" },
+      { conversationId: convId } as unknown as ToolExecutionApi,
+      context,
+    );
+    const dispatched = JSON.parse(getText(result));
+    assert.equal(dispatched.status, "dispatched");
+    const path = `/srv/worker/status/${dispatched.jobId}/status.json`;
+    f.setCallDirectHandler(async () =>
+      executorCompleted({
+        path,
+        type: "file",
+        content: JSON.stringify({ state: "DONE", result: "Review ready." }),
+      }),
+    );
+    await f.app.pendingJobs.tick();
+    const [, statusRead] = launched(f.calls);
+    assert.match(statusRead ?? "", /tools\.acme\.box\.readFile/);
+    assert.ok(statusRead?.includes(path));
+    const row = f.app.store.get<{ job_state: string; result: string }>(
+      "SELECT job_state,result FROM pending_jobs WHERE run_id=?",
+      dispatched.jobId,
+    );
+    assert.equal(row?.job_state?.toLowerCase(), "done");
+    assert.match(row?.result ?? "", /Review ready\./);
+  } finally {
+    await f.close();
+  }
+});
+
+test("sandbox policy does not depend on names of sandbox providers", async () => {
+  const source = await readFile(
+    new URL("../src/sandbox-code-task.ts", import.meta.url),
+    "utf8",
+  );
+  const file = ts.createSourceFile(
+    "sandbox-code-task.ts",
+    source,
+    ts.ScriptTarget.Latest,
+  );
+  const code = ts.createPrinter({ removeComments: true }).printFile(file);
+  assert.doesNotMatch(code, /instabox|freestyle|acme/i);
+});
+
 test("a config file swaps the sandbox without code changes", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-sandbox-config-"));
   const configPath = join(root, "config.yaml");
@@ -1016,6 +1239,57 @@ test("repo allowlist is empty until config.yaml or the env override sets it", as
     await fromEnv.close();
     await rm(empty, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the configured allowlist env wins and an absent env keeps the legacy override", async () => {
+  for (const [envConfig, allowed] of [
+    ["SANDBOX_REPO_ALLOWLIST", "new-org/repo"],
+    ["null", "legacy-org/repo"],
+    ["WORKER_REPO_ALLOWLIST", "file-org/repo"],
+  ]) {
+    const config = ACME_CONFIG.replace(
+      "  allow: null",
+      [
+        "  allow:",
+        "    field: repo",
+        '    patterns: "file-org/*"',
+        '    default: "default-org/*"',
+        `    env: ${envConfig}`,
+      ].join("\n"),
+    );
+    const f = await createFixture(
+      {
+        SANDBOX_REPO_ALLOWLIST: "  new-org/repo  ",
+        INSTABOX_REPO_ALLOWLIST: "legacy-org/repo",
+      },
+      config,
+    );
+    try {
+      const convId = await f.app.create("Allow");
+      const api = { conversationId: convId } as unknown as ToolExecutionApi;
+      const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+      for (const repo of [
+        "file-org/repo",
+        "default-org/repo",
+        "new-org/repo",
+        "legacy-org/repo",
+      ]) {
+        const result = await tool.execute(
+          { repo, agent: "pi", prompt: "review" },
+          api,
+          context,
+        );
+        if (repo === allowed) {
+          assert.equal(JSON.parse(getText(result)).status, "dispatched");
+        } else {
+          assert.match(getText(result), /not allowed/);
+        }
+      }
+      assert.equal(f.calls.length, 1);
+    } finally {
+      await f.close();
+    }
   }
 });
 

@@ -277,7 +277,7 @@ topic that asked is told when the machine is ready:
 
 ### Sandbox code tasks (`sandbox_code_task`)
 
-`sandbox_code_task` supports only Instabox. The block in `config.default.yaml`, the `INSTABOX_*` variables, and the scripts in `scripts/instabox/` are specific to that provider. Pointing the YAML at another sandbox does not make the bot use it.
+`sandbox_code_task` ships with Instabox. Configure another sandbox with its own `exec` block and `async_jobs` manifest. Set `policy.writes` to `required` to refuse read-only tasks, `allow.env` to name the repository allowlist variable, and `exec.exitCodePath` to read the launcher's exit code.
 
 ```yaml
 sandbox_code_task:
