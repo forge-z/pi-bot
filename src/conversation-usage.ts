@@ -16,7 +16,7 @@ export const CONVERSATION_USAGE_READ_ERROR =
 
 const USD_UNAVAILABLE = "unavailable";
 
-export type UsageCostReport =
+type UsageCostReport =
   | {
       available: true;
       total: number;
@@ -24,7 +24,7 @@ export type UsageCostReport =
     }
   | { available: false; reason: typeof USD_UNAVAILABLE };
 
-export interface TokenReport {
+interface TokenReport {
   input: number;
   output: number;
   cacheRead: number;
@@ -38,7 +38,7 @@ export interface TokenReport {
   cacheWrite1h?: number;
 }
 
-export interface UsageBucketReport {
+interface UsageBucketReport {
   tokens: TokenReport;
   /** cacheRead / prompt, or null when prompt is 0. */
   cacheHitRate: number | null;

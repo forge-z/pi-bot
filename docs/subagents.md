@@ -69,7 +69,7 @@ There is no clock limit of its own. `max_turns`, the MCP call deadlines and `/st
 
 ## Restart and deletion
 
-A child is recorded in the durable history with its parent's tool call as owner. If the bot restarts during a subagent, the tool runs again, finds the same children, and reuses the submissions it already made, so the parent gets each answer once. Children are not listed as conversations. A permanent purge of a conversation also removes its subagents.
+A child is recorded in the durable history with its parent's tool call as owner. If the bot restarts during a subagent, the tool runs again, finds the same children, and reuses the submissions it already made, so the parent gets each answer once. Children are not listed as conversations.
 
 ## Usage
 

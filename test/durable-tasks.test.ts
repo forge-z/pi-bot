@@ -26,7 +26,6 @@ import {
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { Registry, ToolExecutionApi } from "@earendil-works/pi-durable";
 import { bindChannelChat } from "../src/channel.js";
-import { assertAppPurgeSafe } from "../src/conversation-trash.js";
 import {
   DurableTaskError,
   DurableTasks,
@@ -41,6 +40,21 @@ import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
 import { Tasks } from "../src/tasks.js";
 import { EXAMPLE_CONFIG } from "./example-config.js";
+
+/** Puts a task in a state directly, as a row already on the volume would be. */
+function setState(
+  store: Store,
+  id: string,
+  state: DurableTask["state"],
+  lastError: string | null = null,
+) {
+  return store.get<DurableTask>(
+    "UPDATE durable_tasks SET state=?,lastError=? WHERE id=? RETURNING *",
+    state,
+    lastError,
+    id,
+  )!;
+}
 
 const gateway = { catalog: async () => [] };
 const epoch = 1_800_000_000_000;
@@ -124,24 +138,13 @@ test("durable tasks validate the goal before inserting", async (t) => {
   assert.equal(tasks.create("1", "x".repeat(4000)).goal.length, 4000);
 });
 
-test("lookups, transitions and creation keys stay inside their conversation", async (t) => {
+test("lookups and creation keys stay inside their conversation", async (t) => {
   const { tasks } = await fixture(t);
   const task = tasks.create("1", "Private goal", "same-key");
   const other = tasks.create("2", "Other goal", "same-key");
   assert.notEqual(other.id, task.id);
   assert.equal(tasks.get("2", task.id), undefined);
   assert.deepEqual(tasks.list("2"), [other]);
-  assert.throws(() => tasks.transition("2", task.id, "interrupted"), {
-    name: DurableTaskError.name,
-    message: "Durable task not found",
-  });
-  assert.deepEqual(tasks.get("1", task.id), task);
-});
-
-test("a transition outside the current transition table is refused", async (t) => {
-  const { tasks } = await fixture(t);
-  const task = tasks.create("1", "Goal");
-  assert.throws(() => tasks.transition("1", task.id, "done"), DurableTaskError);
   assert.deepEqual(tasks.get("1", task.id), task);
 });
 
@@ -383,9 +386,9 @@ function assertNoArtifact(task: DurableTask) {
 }
 
 /** Body line of a failed run whose entries were read and held no assistant text. */
-const NO_RUN_TEXT = "[A execução não produziu texto.]";
+const NO_RUN_TEXT = "[The run produced no text.]";
 /** Body line where the run's entries are not reachable, as in the restart scan. */
-const RUN_TEXT_UNAVAILABLE = "[O texto da execução não está disponível.]";
+const RUN_TEXT_UNAVAILABLE = "[The run text is not available.]";
 
 type FailureArtifact = {
   reason: string;
@@ -402,9 +405,9 @@ function failureArtifactText(
   artifact: FailureArtifact,
 ) {
   return [
-    "A execução não terminou.",
-    `Motivo: ${artifact.reason}`,
-    ...(artifact.elapsed ? [`Tempo decorrido: ${artifact.elapsed}`] : []),
+    "The run did not finish.",
+    `Reason: ${artifact.reason}`,
+    ...(artifact.elapsed ? [`Elapsed: ${artifact.elapsed}`] : []),
     `Task: ${task.id}`,
     `State: ${artifact.state ?? "interrupted"}`,
     `Attempt: ${artifact.attempt}`,
@@ -492,7 +495,7 @@ async function callDurableTask(
 
 /** Full id of the task a create result names by its 8-character short id. */
 function createdId(app: Runtime, conversationId: string, text: string) {
-  const short = /^Tarefa ([a-f0-9]{8}) criada, /.exec(text)?.[1];
+  const short = /^Task ([a-f0-9]{8}) created, /.exec(text)?.[1];
   assert.ok(short, text);
   const rows = app.store.all<{ id: string }>(
     "SELECT id FROM durable_tasks WHERE conversationId=? AND substr(id,1,8)=?",
@@ -545,18 +548,18 @@ function assertTerminalNotice(app: Runtime, task: DurableTask, chat: string) {
     assert.match(
       lines[0]!,
       new RegExp(
-        `^Tarefa ${short} pronta para revisão \\(v${task.artifactVersion}, \\d+,\\d KB\\)$`,
+        `^Task ${short} ready for review \\(v${task.artifactVersion}, \\d+\\.\\d KB\\)$`,
       ),
     );
     assert.equal(
       lines[1],
-      'Responda "aceito" para fechar, ou "refaça: <motivo>" para eu rodar de novo.',
+      'Reply "accept" to close it, or "redo: <reason>" to run it again.',
     );
     assert.ok(!request.text.includes(task.artifactPath!));
     assert.ok(!request.text.includes(noticePath(task)));
   } else {
-    assert.equal(lines[0], `Tarefa ${short} interrompida`);
-    assert.match(lines[1]!, /^Motivo: \S/);
+    assert.equal(lines[0], `Task ${short} interrupted`);
+    assert.match(lines[1]!, /^Reason: \S/);
   }
   return { request, delivery };
 }
@@ -585,11 +588,6 @@ test("the scheduler claims one due durable task, skips credentials, and admits r
     const first = app.durableTasks.create(origin, "First goal");
     const second = app.durableTasks.create(origin, "Second goal");
     const get = () => app.durableTasks.get(origin, first.id)!;
-    app.store.credentialMutation = true;
-    await app.tasks.tick();
-    assert.equal(get().state, "queued");
-    app.store.credentialMutation = false;
-
     await Promise.all([app.tasks.tick(), otherScheduler.tick()]);
     await app.tasks.tick();
     assert.equal(get().state, "running");
@@ -916,7 +914,7 @@ test("wall clock expiry interrupts a live attempt when the summary is empty", as
     await app.tasks.tick();
     assert.equal(get().attempts, 1);
     await assertFailureArtifact(get(), options.dir, 1, {
-      reason: "tempo limite esgotado",
+      reason: "time limit reached",
       elapsed: "0s",
       attempt: 1,
       recorded: epoch,
@@ -974,7 +972,7 @@ test("per-task turn budget overrides the startup default and allows one summary 
     assert.equal(get().attempts, 1);
     assert.equal(faux.state.callCount, 4);
     await assertFailureArtifact(get(), options.dir, 1, {
-      reason: "limite de turnos esgotado",
+      reason: "turn limit reached",
       elapsed: "0s",
       attempt: 1,
       recorded: epoch,
@@ -995,12 +993,7 @@ test("late success cannot overwrite a terminal durable task", async (t) => {
     const settlement = settlementAccess(app.durableTasks).settlement;
     assert.ok(settlement);
     await waitFor(() => assert.equal(faux.state.callCount, 1));
-    const terminal = app.durableTasks.transition(
-      origin,
-      task.id,
-      "interrupted",
-      "manual stop",
-    );
+    const terminal = setState(app.store, task.id, "interrupted", "manual stop");
     held.release();
     await waitFor(() =>
       assert.equal(
@@ -1260,7 +1253,7 @@ test("accept refuses queued and running tasks and reports their state", async (t
   const { app, origin } = await reviewFixture(t);
   const queued = app.durableTasks.create(origin, "Queued goal");
   const other = app.durableTasks.create(origin, "Running goal");
-  const running = app.durableTasks.transition(origin, other.id, "running");
+  const running = setState(app.store, other.id, "running");
   for (const row of [queued, running]) {
     const refused = await callDurableTask(app, origin, 1, {
       action: "accept",
@@ -1344,7 +1337,7 @@ test("refaça on an interrupted task queues it again and the next run writes v2 
     assert.equal(rejected.isError, false, rejected.text);
     assert.equal(
       rejected.text,
-      `Tarefa ${short} de volta à fila; ela roda de novo em cerca de um minuto e o motivo fica registrado.`,
+      `Task ${short} is back in the queue; it runs again in about a minute and the reason is recorded.`,
     );
     assert.deepEqual(
       { ...get() },
@@ -1444,10 +1437,9 @@ test("a review notice reaches the origin once and the task stays ready for revie
     const row = get();
     const { request, delivery } = assertTerminalNotice(app, row, "42");
     assert.ok(!request.text.includes(noticePath(row)));
-    assert.match(request.text, /\(v1, \d+,\d KB\)/);
+    assert.match(request.text, /\(v1, \d+\.\d KB\)/);
     assert.ok(!request.text.includes("beyond the excerpt"));
     assert.ok(!request.text.includes(answer));
-    assert.doesNotThrow(() => assertAppPurgeSafe(app.store, origin));
     assert.equal(faux.state.callCount, 1);
     const file = await stat(row.artifactPath!);
     const payload = await readFile(row.artifactPath!);
@@ -1557,7 +1549,7 @@ async function taskModelFixture(t: TestContext, multiple = true) {
   };
 }
 
-const schedulerSentence = "O agendador a executa em uma conversa própria.";
+const schedulerSentence = "The scheduler runs it in its own conversation.";
 
 test("M1: an explicit task model and effort are stored, shown, used and recorded", async (t) => {
   const { app, origin, create, runTask, setTime, seen } =
@@ -1575,7 +1567,7 @@ test("M1: an explicit task model and effort are stored, shown, used and recorded
   const short = id.slice(0, 8);
   assert.equal(
     created.text,
-    `Tarefa ${short} criada, na fila, com opencode/glm-5.3. ${schedulerSentence}`,
+    `Task ${short} created, queued, with opencode/glm-5.3. ${schedulerSentence}`,
   );
   const row = app.durableTasks.get(origin, id)!;
   assert.equal(row.model, args.model);
@@ -1584,7 +1576,7 @@ test("M1: an explicit task model and effort are stored, shown, used and recorded
   for (const changed of [{ model: "deepseek/deepseek-v4" }, { effort: "high" }])
     assert.equal((await create({ ...args, ...changed })).isError, true);
   const shown = await callDurableTask(app, origin, 2, { action: "show", id });
-  assert.match(shown.text, /^Modelo: opencode\/glm-5\.3$/m);
+  assert.match(shown.text, /^Model: opencode\/glm-5\.3$/m);
   const listed = await callDurableTask(app, origin, 3, { action: "list" });
   assert.match(listed.text, /opencode\/glm-5\.3/);
 
@@ -1680,7 +1672,7 @@ test("M2: omitting the model inherits the current conversation and names it", as
   const id = createdId(app, origin, created.text);
   assert.equal(
     created.text,
-    `Tarefa ${id.slice(0, 8)} criada, na fila, com o mesmo modelo desta conversa (deepseek/deepseek-v4).`,
+    `Task ${id.slice(0, 8)} created, queued, with the same model as this conversation (deepseek/deepseek-v4).`,
   );
   assert.equal(app.durableTasks.get(origin, id)?.model, "deepseek/deepseek-v4");
   await runTask(id);
@@ -1693,7 +1685,7 @@ test("M3: a bare model is refused with two configured providers and leaves no ro
   assert.deepEqual(app.durableTasks.list(origin), []);
   assert.deepEqual(result, {
     isError: true,
-    text: "Tarefa não criada: informe o provedor, porque há dois configurados (opencode, deepseek). Use provedor/modelo.",
+    text: "Task not created: name the provider, because two are configured (opencode, deepseek). Use provider/model.",
   });
 });
 
@@ -1703,7 +1695,7 @@ test("M4: an unknown provider is refused, naming configured providers and leavin
   assert.deepEqual(app.durableTasks.list(origin), []);
   assert.deepEqual(result, {
     isError: true,
-    text: 'Tarefa não criada: o provedor "outro" não está configurado. Provedores configurados: opencode, deepseek. Use provedor/modelo.',
+    text: 'Task not created: provider "outro" is not configured. Configured providers: opencode, deepseek. Use provider/model.',
   });
 });
 
@@ -1717,7 +1709,7 @@ test("M5: a bare model is accepted with one configured provider even if others a
   assert.equal(created.isError, false, created.text);
   assert.equal(
     created.text,
-    `Tarefa ${id.slice(0, 8)} criada, na fila, com opencode/glm-5.3. ${schedulerSentence}`,
+    `Task ${id.slice(0, 8)} created, queued, with opencode/glm-5.3. ${schedulerSentence}`,
   );
   assert.equal(app.durableTasks.get(origin, id)?.model, "opencode/glm-5.3");
 });
@@ -1925,15 +1917,15 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
     assert.match(first.id, /^[a-f0-9-]{36}$/);
     assert.equal(await call(id, 1, create), created);
     const own = await call(id, 2, { action: "show", id: first.id });
-    assert.match(own, /^Objetivo: First goal$/m);
-    assert.doesNotMatch(own, /^Artefato/m);
+    assert.match(own, /^Goal: First goal$/m);
+    assert.doesNotMatch(own, /^Artifact/m);
     assert.equal(
       await call(foreign, 3, { action: "show", id: first.id }),
       "Durable task not found",
     );
     assert.equal(
       await call(foreign, 4, { action: "list" }),
-      "Nenhuma tarefa durável nesta conversa.",
+      "No durable tasks in this conversation.",
     );
     assert.match(await call(id, 5, { action: "create" }), /goal/i);
     assert.match(await call(id, 6, { action: "show" }), /id/i);
@@ -1971,20 +1963,25 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
     const [header, ...listed] = (await call(id, 40, { action: "list" })).split(
       "\n",
     );
-    assert.equal(header, "20 tarefas nesta conversa:");
+    assert.equal(header, "20 tasks in this conversation:");
     assert.deepEqual(
       listed.map((line) => line.slice(0, 8)),
       expectedIds.slice(0, 20).map((taskId) => taskId.slice(0, 8)),
     );
     assert.equal(
       listed[0],
-      `${expectedIds[0]!.slice(0, 8)} na fila, há 0s, Goal 20 ${"x".repeat(52)}… · faux/faux-1`,
+      `${expectedIds[0]!.slice(0, 8)} queued, 0s ago, Goal 20 ${"x".repeat(52)}… · faux/faux-1`,
     );
-    assert.match(listed.at(-1)!, /^[a-f0-9]{8} na fila, há 19s, /);
+    assert.match(listed.at(-1)!, /^[a-f0-9]{8} queued, 19s ago, /);
 
     const archived = await app.create();
     app.durableTasks.create(archived, "Archived goal");
-    await app.deleteConversation(archived);
+    // An archive left on the volume by the removed web interface.
+    app.store.run(
+      "INSERT INTO conversation_lifecycle VALUES (?,?)",
+      archived,
+      Date.now(),
+    );
     const foreignTask = app.durableTasks.create(
       foreign,
       "Another conversation's goal",
@@ -2017,11 +2014,11 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
     );
     assert.equal(
       requests.find((row) => row.conversationId === id)?.text,
-      "23 tarefas interrompidas\nMotivo: reinício do serviço",
+      "23 tasks interrupted\nReason: service restart",
     );
     assert.equal(
       requests.find((row) => row.conversationId === foreign)?.text,
-      `Tarefa ${foreignTask.id.slice(0, 8)} interrompida\nMotivo: reinício do serviço`,
+      `Task ${foreignTask.id.slice(0, 8)} interrupted\nReason: service restart`,
     );
     for (const request of requests) assert.equal(request.status, "done");
 
@@ -2047,7 +2044,7 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
     assert.match(
       shown,
       new RegExp(
-        `^Artefato versão 1, 0,1 KB, artifacts/durable/${expectedIds[0]}/1\\.md$`,
+        `^Artifact version 1, 0.1 KB, artifacts/durable/${expectedIds[0]}/1\\.md$`,
         "m",
       ),
     );
@@ -2058,7 +2055,7 @@ test("the registered durable_task tool scopes, bounds and deduplicates calls", a
     )[1];
     assert.match(
       withArtifact!,
-      new RegExp(`^${expectedIds[0]!.slice(0, 8)} concluída, `),
+      new RegExp(`^${expectedIds[0]!.slice(0, 8)} done, `),
     );
     assert.ok(!withArtifact!.includes("artifacts/"));
     assert.equal(
@@ -2173,7 +2170,7 @@ test("steer submits once into the running task's own conversation and never into
   assert.equal(result.isError, false, result.text);
   assert.equal(
     result.text,
-    `Mensagem entregue à tarefa ${task.id.slice(0, 8)}.`,
+    `Message delivered to task ${task.id.slice(0, 8)}.`,
   );
 
   assert.equal(calls.length, 1);
@@ -2325,7 +2322,7 @@ test("steer leaves the task row unchanged", async (t) => {
   assert.equal(result.isError, false, result.text);
   assert.equal(
     result.text,
-    `Mensagem entregue à tarefa ${task.id.slice(0, 8)}.`,
+    `Message delivered to task ${task.id.slice(0, 8)}.`,
   );
   assert.deepEqual(
     calls.map(([conversationId, , text]) => [conversationId, text]),
@@ -2599,7 +2596,7 @@ test("durable_task create returns one line naming the short id and state", async
   const [task] = app.durableTasks.list(origin);
   assert.equal(
     text,
-    `Tarefa ${task!.id.slice(0, 8)} criada, na fila, com o mesmo modelo desta conversa (faux/faux-1).`,
+    `Task ${task!.id.slice(0, 8)} created, queued, with the same model as this conversation (faux/faux-1).`,
   );
 });
 
@@ -2609,14 +2606,14 @@ test("durable_task list with two tasks returns a header and one line per task, n
   setTime(epoch + 48_000);
   const goal = `Liste de 1 a 200 e uma frase para cada número, ${"y".repeat(40)}`;
   const newer = app.durableTasks.create(origin, goal);
-  app.durableTasks.transition(origin, newer.id, "running");
+  setState(app.store, newer.id, "running");
   setTime(epoch + 60_000);
   assert.equal(
     await call(1, { action: "list" }),
     [
-      "2 tarefas nesta conversa:",
-      `${newer.id.slice(0, 8)} em execução, há 12s, ${[...goal].slice(0, 60).join("")}…`,
-      `${older.id.slice(0, 8)} na fila, há 1m, Short goal`,
+      "2 tasks in this conversation:",
+      `${newer.id.slice(0, 8)} running, 12s ago, ${[...goal].slice(0, 60).join("")}…`,
+      `${older.id.slice(0, 8)} queued, 1m ago, Short goal`,
     ].join("\n"),
   );
 });
@@ -2625,7 +2622,7 @@ test("durable_task list without tasks returns a single line", async (t) => {
   const { call } = await formatFixture(t);
   assert.equal(
     await call(1, { action: "list" }),
-    "Nenhuma tarefa durável nesta conversa.",
+    "No durable tasks in this conversation.",
   );
 });
 
@@ -2638,19 +2635,19 @@ test("durable_task show with an artifact returns a small block with the relative
   assert.equal(
     await call(1, { action: "show", id: task.id }),
     [
-      `Tarefa ${task.id.slice(0, 8)}, pronta para revisão`,
-      `Objetivo: ${goal}`,
-      "Criada em 15/01 08:00, atualizada em 15/01 08:01",
-      `Artefato versão 1, 0,8 KB, artifacts/durable/${task.id}/1.md`,
-      'Para fechar, responda "aceito".',
-      `ID completo: ${task.id}`,
+      `Task ${task.id.slice(0, 8)}, ready for review`,
+      `Goal: ${goal}`,
+      "Created 15/01 08:00, updated 15/01 08:01",
+      `Artifact version 1, 0.8 KB, artifacts/durable/${task.id}/1.md`,
+      'To close it, reply "accept".',
+      `Full ID: ${task.id}`,
       "",
       ARTIFACT_UNREADABLE,
     ].join("\n"),
   );
 });
 
-const ARTIFACT_UNREADABLE = "Não foi possível ler o conteúdo do artefato.";
+const ARTIFACT_UNREADABLE = "Could not read the artifact content.";
 
 /** Writes the artifact file markReadyForReview points at. */
 async function writeReadyArtifact(dir: string, id: string, data: string) {
@@ -2662,12 +2659,12 @@ async function writeReadyArtifact(dir: string, id: string, data: string) {
 
 function showMetadata(task: DurableTask, goal: string) {
   return [
-    `Tarefa ${task.id.slice(0, 8)}, pronta para revisão`,
-    `Objetivo: ${goal}`,
-    "Criada em 15/01 08:00, atualizada em 15/01 08:01",
-    `Artefato versão 1, 0,8 KB, artifacts/durable/${task.id}/1.md`,
-    'Para fechar, responda "aceito".',
-    `ID completo: ${task.id}`,
+    `Task ${task.id.slice(0, 8)}, ready for review`,
+    `Goal: ${goal}`,
+    "Created 15/01 08:00, updated 15/01 08:01",
+    `Artifact version 1, 0.8 KB, artifacts/durable/${task.id}/1.md`,
+    'To close it, reply "accept".',
+    `Full ID: ${task.id}`,
   ];
 }
 
@@ -2702,7 +2699,7 @@ test("durable_task show stops at 4000 characters of a huge artifact without load
       ...showMetadata(task, "Huge result"),
       "",
       [...content].slice(0, 4000).join(""),
-      `[mostrando os primeiros 4000 caracteres de ${(bytes / 1024).toFixed(1).replace(".", ",")} KB]`,
+      `[showing the first 4000 characters of ${(bytes / 1024).toFixed(1)} KB]`,
     ].join("\n"),
   );
 
@@ -2713,7 +2710,7 @@ test("durable_task show stops at 4000 characters of a huge artifact without load
   const sparse = await call(2, { action: "show", id: task.id });
   assert.ok(
     sparse.endsWith(
-      `\n\n${[...prefix].slice(0, 4000).join("")}\n[mostrando os primeiros 4000 caracteres de 3145728,0 KB]`,
+      `\n\n${[...prefix].slice(0, 4000).join("")}\n[showing the first 4000 characters of 3145728.0 KB]`,
     ),
     sparse.slice(-200),
   );
@@ -2768,7 +2765,7 @@ test("durable_task show refuses an artifact path outside the artifacts root", as
       shown.endsWith(`\n\n${ARTIFACT_UNREADABLE}`),
       `${path}: ${shown}`,
     );
-    assert.match(shown, /^Artefato versão 1, 0,8 KB, /m);
+    assert.match(shown, /^Artifact version 1, 0.8 KB, /m);
     assert.ok(!shown.includes(secret), path);
     assert.deepEqual(app.durableTasks.get(origin, task.id), before);
     if (n === 2)
@@ -2788,8 +2785,8 @@ test("durable_task list stays metadata only when the artifact is readable", asyn
   assert.equal(
     await call(1, { action: "list" }),
     [
-      "1 tarefa nesta conversa:",
-      `${task.id.slice(0, 8)} pronta para revisão, há 0s, Listed result`,
+      "1 task in this conversation:",
+      `${task.id.slice(0, 8)} ready for review, 0s ago, Listed result`,
     ].join("\n"),
   );
 });
@@ -2816,10 +2813,10 @@ test("durable_task show without an artifact omits the artifact line", async (t) 
   assert.equal(
     await call(1, { action: "show", id: task.id }),
     [
-      `Tarefa ${task.id.slice(0, 8)}, na fila`,
-      "Objetivo: Plain goal",
-      "Criada em 15/01 08:00, atualizada em 15/01 08:00",
-      `ID completo: ${task.id}`,
+      `Task ${task.id.slice(0, 8)}, queued`,
+      "Goal: Plain goal",
+      "Created 15/01 08:00, updated 15/01 08:00",
+      `Full ID: ${task.id}`,
     ].join("\n"),
   );
 });
@@ -2830,7 +2827,7 @@ test("durable_task accept returns one line", async (t) => {
   markReadyForReview(app, dir, task.id, epoch);
   assert.equal(
     await call(1, { action: "accept", id: task.id, artifactVersion: 1 }),
-    `Tarefa ${task.id.slice(0, 8)} concluída.`,
+    `Task ${task.id.slice(0, 8)} done.`,
   );
 });
 
@@ -2840,7 +2837,7 @@ test("durable_task reject returns one line", async (t) => {
   markReadyForReview(app, dir, task.id, epoch);
   assert.equal(
     await call(1, { action: "reject", id: task.id, reason: "Too short" }),
-    `Tarefa ${task.id.slice(0, 8)} de volta à fila; ela roda de novo em cerca de um minuto e o motivo fica registrado.`,
+    `Task ${task.id.slice(0, 8)} is back in the queue; it runs again in about a minute and the reason is recorded.`,
   );
 });
 
@@ -2854,7 +2851,7 @@ test("durable_task steer returns one line", async (t) => {
   assert.equal(result.isError, false, result.text);
   assert.equal(
     result.text,
-    `Mensagem entregue à tarefa ${task.id.slice(0, 8)}.`,
+    `Message delivered to task ${task.id.slice(0, 8)}.`,
   );
 });
 
@@ -2894,7 +2891,7 @@ test("no durable_task result line carries braces, backticks or the artifact hash
 
 /** The 8-character id a create result prints. */
 function printedShortId(text: string) {
-  const short = /^Tarefa ([a-f0-9]{8}) criada, /.exec(text)?.[1];
+  const short = /^Task ([a-f0-9]{8}) created, /.exec(text)?.[1];
   assert.ok(short, text);
   return short;
 }
@@ -2929,13 +2926,13 @@ test("P-T1: the 8-character id printed by create works for show, accept, reject 
   const acceptShort = printedShortId(acceptText);
   const accepted = createdId(app, origin, acceptText);
   const shown = await call(2, { action: "show", id: acceptShort });
-  assert.match(shown, new RegExp(`^Tarefa ${acceptShort}, na fila$`, "m"));
-  assert.match(shown, /^Objetivo: Accept me$/m);
-  assert.match(shown, new RegExp(`^ID completo: ${accepted}$`, "m"));
+  assert.match(shown, new RegExp(`^Task ${acceptShort}, queued$`, "m"));
+  assert.match(shown, /^Goal: Accept me$/m);
+  assert.match(shown, new RegExp(`^Full ID: ${accepted}$`, "m"));
   markReadyForReview(app, dir, accepted, epoch);
   assert.equal(
     await call(3, { action: "accept", id: acceptShort, artifactVersion: 1 }),
-    `Tarefa ${acceptShort} concluída.`,
+    `Task ${acceptShort} done.`,
   );
   assert.equal(app.durableTasks.get(origin, accepted)?.state, "done");
 
@@ -2945,7 +2942,7 @@ test("P-T1: the 8-character id printed by create works for show, accept, reject 
   markReadyForReview(app, dir, rejected, epoch);
   assert.equal(
     await call(5, { action: "reject", id: rejectShort, reason: "Too short" }),
-    `Tarefa ${rejectShort} de volta à fila; ela roda de novo em cerca de um minuto e o motivo fica registrado.`,
+    `Task ${rejectShort} is back in the queue; it runs again in about a minute and the reason is recorded.`,
   );
   const row = app.durableTasks.get(origin, rejected)!;
   assert.equal(row.state, "queued");
@@ -2973,14 +2970,14 @@ test("P-T1: steer with the 8-character id printed by create reaches that task's 
     id: short,
   });
   assert.equal(shown.isError, false, shown.text);
-  assert.match(shown.text, new RegExp(`^Tarefa ${short}, em execução$`, "m"));
+  assert.match(shown.text, new RegExp(`^Task ${short}, running$`, "m"));
   const result = await callDurableTask(app, origin, 3, {
     action: "steer",
     id: short,
     message: "Shorter, please",
   });
   assert.equal(result.isError, false, result.text);
-  assert.equal(result.text, `Mensagem entregue à tarefa ${short}.`);
+  assert.equal(result.text, `Message delivered to task ${short}.`);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]![0], run);
   assert.equal(calls[0]![2], "Shorter, please");
@@ -3021,8 +3018,8 @@ test("P-T2: a prefix shared by two tasks is refused with the count; a longer uni
       id: prefix,
     });
     assert.equal(shown.isError, false, shown.text);
-    assert.match(shown.text, new RegExp(`^Objetivo: Goal of ${task.id}$`, "m"));
-    assert.match(shown.text, new RegExp(`^ID completo: ${task.id}$`, "m"));
+    assert.match(shown.text, new RegExp(`^Goal: Goal of ${task.id}$`, "m"));
+    assert.match(shown.text, new RegExp(`^Full ID: ${task.id}$`, "m"));
   }
 });
 
@@ -3051,7 +3048,7 @@ test("P-T3: a prefix matching nothing is not found, and a 3-character prefix nev
     id: "e2cd",
   });
   assert.equal(shown.isError, false, shown.text);
-  assert.match(shown.text, new RegExp(`^ID completo: ${task.id}$`, "m"));
+  assert.match(shown.text, new RegExp(`^Full ID: ${task.id}$`, "m"));
 });
 
 test("P-T4: the full id still resolves, and another conversation's prefix is not found", async (t) => {
@@ -3069,7 +3066,7 @@ test("P-T4: the full id still resolves, and another conversation's prefix is not
     id: task.id,
   });
   assert.equal(shown.isError, false, shown.text);
-  assert.match(shown.text, /^Objetivo: Full id goal$/m);
+  assert.match(shown.text, /^Goal: Full id goal$/m);
   for (const id of [task.id.slice(0, 8), task.id.slice(0, 4), task.id])
     for (const args of idActions(id)) {
       const refused = await callDurableTask(app, await app.create(), 2, args);
@@ -3083,7 +3080,7 @@ test("P-T4: the full id still resolves, and another conversation's prefix is not
     artifactVersion: 1,
   });
   assert.equal(accepted.isError, false, accepted.text);
-  assert.equal(accepted.text, `Tarefa ${task.id.slice(0, 8)} concluída.`);
+  assert.equal(accepted.text, `Task ${task.id.slice(0, 8)} done.`);
 });
 
 test("the durable_task description tells the model to repeat the result as plain text", async (t) => {
@@ -3097,7 +3094,7 @@ test("the durable_task description tells the model to repeat the result as plain
   );
 });
 
-test("the review notice is two lines with a comma decimal size and no full id or path", async (t) => {
+test("the review notice is two lines with a decimal size and no full id or path", async (t) => {
   const { app, origin } = await formatFixture(t);
   const base = app.durableTasks.create(origin, "Liste de 1 a 200");
   const id = "7bd7edaf-1111-4111-8111-111111111111";
@@ -3114,8 +3111,8 @@ test("the review notice is two lines with a comma decimal size and no full id or
   assert.equal(
     text,
     [
-      "Tarefa 7bd7edaf pronta para revisão (v1, 1,1 KB)",
-      'Responda "aceito" para fechar, ou "refaça: <motivo>" para eu rodar de novo.',
+      "Task 7bd7edaf ready for review (v1, 1.1 KB)",
+      'Reply "accept" to close it, or "redo: <reason>" to run it again.',
     ].join("\n"),
   );
   assert.ok(!text.includes(id));
@@ -3128,11 +3125,11 @@ test("the review notice is two lines with a comma decimal size and no full id or
       artifactBytes: 512 * 1024,
       artifactVersion: 3,
     }).split("\n")[0],
-    "Tarefa 7bd7edaf pronta para revisão (v3, 512,0 KB)",
+    "Task 7bd7edaf ready for review (v3, 512.0 KB)",
   );
   for (const [lastError, reason] of [
-    ["budget_timeout", "tempo limite esgotado"],
-    ["budget_turns", "limite de turnos esgotado"],
+    ["budget_timeout", "time limit reached"],
+    ["budget_turns", "turn limit reached"],
     ["Invalid request second line", "Invalid request second line"],
   ]) {
     const notice = durableTaskTerminalNoticeText({
@@ -3141,7 +3138,7 @@ test("the review notice is two lines with a comma decimal size and no full id or
       state: "interrupted",
       lastError,
     });
-    assert.equal(notice, `Tarefa 7bd7edaf interrompida\nMotivo: ${reason}`);
+    assert.equal(notice, `Task 7bd7edaf interrupted\nReason: ${reason}`);
     assert.ok(!notice.includes(id));
   }
 });
@@ -3482,7 +3479,7 @@ test("W1: the turn budget saves a final summary as the next artifact version for
   assert.equal(row.deadlineAt, null);
   assert.equal(faux.state.callCount, 3);
   await assertFailureArtifact(row, options.dir, 2, {
-    reason: "limite de turnos esgotado",
+    reason: "turn limit reached",
     elapsed: "42s",
     state: "ready_for_review",
     attempt: 2,
@@ -3504,13 +3501,13 @@ test("W1: the turn budget saves a final summary as the next artifact version for
   assert.match(
     shown.text,
     new RegExp(
-      `^Artefato versão 2, \\d+,\\d KB, artifacts/durable/${task.id}/2\\.md$`,
+      `^Artifact version 2, \\d+\\.\\d KB, artifacts/durable/${task.id}/2\\.md$`,
       "m",
     ),
   );
   assert.ok(
     shown.text.includes(
-      "\n\nA execução não terminou.\nMotivo: limite de turnos esgotado\nTempo decorrido: 42s\n",
+      "\n\nThe run did not finish.\nReason: turn limit reached\nElapsed: 42s\n",
     ),
     shown.text,
   );
@@ -3579,7 +3576,7 @@ test("W2: wall clock expiry aborts the live run and saves a final summary for re
   assert.equal(row.deadlineAt, null);
   assert.equal(faux.state.callCount, 3);
   await assertFailureArtifact(row, options.dir, 1, {
-    reason: "tempo limite esgotado",
+    reason: "time limit reached",
     elapsed: "1m",
     state: "ready_for_review",
     attempt: 1,
@@ -3628,7 +3625,7 @@ test("W3: the restart scan leaves a failure artifact on the running task it inte
     assert.equal(get(running.id).state, "interrupted");
     assert.equal(get(running.id).lastError, "restart");
     await assertFailureArtifact(get(running.id), run.options.dir, 1, {
-      reason: "reinício do serviço",
+      reason: "service restart",
       attempt: 1,
       recorded: epoch + 5_000,
       body: RUN_TEXT_UNAVAILABLE,
@@ -3654,10 +3651,10 @@ test("W3: the restart scan leaves a failure artifact on the running task it inte
       action: "show",
       id: running.id,
     });
-    assert.match(shown.text, /^Artefato versão 1, /m);
+    assert.match(shown.text, /^Artifact version 1, /m);
     assert.ok(
       shown.text.includes(
-        "\n\nA execução não terminou.\nMotivo: reinício do serviço\nTask: ",
+        "\n\nThe run did not finish.\nReason: service restart\nTask: ",
       ),
       shown.text,
     );
@@ -3693,7 +3690,7 @@ test("W4: an empty summary keeps partial text from the tool rounds without calls
   await waitFor(() => assert.equal(get().lastError, "budget_turns"));
   assert.equal(get().state, "ready_for_review");
   const data = await assertFailureArtifact(get(), options.dir, 1, {
-    reason: "limite de turnos esgotado",
+    reason: "turn limit reached",
     elapsed: "0s",
     state: "ready_for_review",
     attempt: 1,
@@ -3701,7 +3698,7 @@ test("W4: an empty summary keeps partial text from the tool rounds without calls
     body: "Step one: found src/parser.ts.\n\nStep two: read test/parser.test.ts.",
   });
   const text = data.toString("utf8");
-  for (const leaked of ["durable_task", '"action"', "Nenhuma tarefa", "{"])
+  for (const leaked of ["durable_task", '"action"', "No durable tasks", "{"])
     assert.ok(!text.includes(leaked), leaked);
   const run = await app.conversation(get().runConversationId!);
   const agent = await run.agent(context);
@@ -3748,7 +3745,7 @@ test("W4: a summary tool call is refused and a run without text stays interrupte
     /Tool durable_task is not available/,
   );
   const data = await assertFailureArtifact(get(), options.dir, 1, {
-    reason: "limite de turnos esgotado",
+    reason: "turn limit reached",
     elapsed: "0s",
     attempt: 1,
     recorded: epoch,
@@ -3786,9 +3783,7 @@ test("W5: a huge partial text is truncated at the artifact cap with the existing
   );
   const [header, body] = data.toString("utf8").split("\n\n---\n\n");
   assert.ok(
-    header!.startsWith(
-      "A execução não terminou.\nMotivo: limite de turnos esgotado\n",
-    ),
+    header!.startsWith("The run did not finish.\nReason: turn limit reached\n"),
   );
   assert.ok(Buffer.byteLength(body!) <= 512 * 1024);
   assert.ok(body!.length > 250_000);
@@ -3944,7 +3939,7 @@ test("W7: a rejected task keeps its maxTurns on the requeue and the rerun is bou
   assert.equal(get().budgetTurns, 1);
   assert.equal(get().state, "interrupted");
   await assertFailureArtifact(get(), options.dir, 2, {
-    reason: "limite de turnos esgotado",
+    reason: "turn limit reached",
     elapsed: "0s",
     attempt: 2,
     recorded: epoch + 60_000,

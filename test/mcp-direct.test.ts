@@ -396,7 +396,6 @@ test("Durable registers direct MCP tools so a lookup and write run as direct cal
     );
 
     assert.deepEqual(counters, { reads: 1, writes: 1 });
-    assert.deepEqual(app.store.actions(conversationId), []);
     const calls = app.mcpCalls.list(conversationId);
     assert.deepEqual(
       calls.map((call) => [call.server, call.tool, call.state]),

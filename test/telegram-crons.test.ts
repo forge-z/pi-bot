@@ -13,7 +13,6 @@ import {
   type TelegramUpdate,
   type TelegramTransport,
 } from "../src/telegram.js";
-import { discardTelegramControls } from "../src/telegram-controls.js";
 import type { TelegramReplyMarkup } from "../src/telegram-controls.js";
 
 async function fixture(envelope = false) {
@@ -428,7 +427,7 @@ test("a reply to an older field prompt cannot populate a later field in the same
   }
 });
 
-test("native edit replies recognize the legacy TelegramHttp Bot API envelope", async () => {
+test("native edit replies recognize the legacy Bot API envelope", async () => {
   const f = await fixture(true);
   try {
     await f.send("/crons");
@@ -441,68 +440,6 @@ test("native edit replies recognize the legacy TelegramHttp Bot API envelope", a
     assert.equal(f.app.store.all("SELECT * FROM requests").length, 0);
   } finally {
     await f.close();
-  }
-});
-
-test("existing permanent cleanup removes staged cross-topic cron values and delivery metadata", async () => {
-  const f = await fixture();
-  try {
-    await f.send("/crons");
-    await f.click(f.token(/Relatório/));
-    await f.click(f.token(/Edit/));
-    await f.click(f.token(/Instruction/));
-    await f.send(
-      "sensitive staged cron instruction",
-      f.views.at(-1)!.messageId,
-    );
-    discardTelegramControls(f.app.store, f.second, true);
-    assert.doesNotMatch(
-      JSON.stringify(f.app.store.all("SELECT * FROM meta")),
-      /sensitive staged cron instruction/,
-    );
-    assert.equal(
-      f.app.store.all(
-        "SELECT * FROM meta WHERE key GLOB 'telegram:force-reply:*'",
-      ).length,
-      0,
-    );
-    assert.equal(
-      f.app.store.all(
-        "SELECT * FROM meta WHERE key GLOB 'telegram:cron-delivery:*'",
-      ).length,
-      0,
-    );
-  } finally {
-    await f.close();
-  }
-});
-
-test("TelegramHttp serializes ForceReply in the original topic and retains its Bot API receipt", async () => {
-  const { TelegramHttp } = await import("../src/telegram.js");
-  const original = globalThis.fetch;
-  let payload: Record<string, unknown> | undefined;
-  globalThis.fetch = async (_url, init) => {
-    payload = JSON.parse(String(init?.body));
-    return new Response(
-      JSON.stringify({ ok: true, result: { message_id: 77 } }),
-      { status: 200 },
-    );
-  };
-  try {
-    const receipt = await new TelegramHttp("123:synthetic").send(
-      "100",
-      "Editar",
-      { messageThreadId: 11, forceReply: true },
-    );
-    assert.deepEqual(receipt, { ok: true, result: { message_id: 77 } });
-    assert.deepEqual(payload, {
-      chat_id: "100",
-      text: "Editar",
-      message_thread_id: 11,
-      reply_markup: { force_reply: true, selective: true },
-    });
-  } finally {
-    globalThis.fetch = original;
   }
 });
 

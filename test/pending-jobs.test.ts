@@ -360,11 +360,16 @@ test("a second terminal delivery overwrites the queued result without requeuing 
 test("two terminal deliveries revive only the attributed task in review and keep the latest result", async (t) => {
   const f = await taskJobFixture();
   t.after(f.close);
-  f.tasks.transition(f.task.conversationId, f.task.id, "ready_for_review");
+  const review = (id: string) =>
+    f.store.run(
+      "UPDATE durable_tasks SET state='ready_for_review' WHERE id=?",
+      id,
+    );
+  review(f.task.id);
   const unrelated = [f.task.conversationId, "8"].map((conversationId) => {
     const task = f.tasks.create(conversationId, f.task.goal);
-    f.tasks.transition(conversationId, task.id, "running");
-    return f.tasks.transition(conversationId, task.id, "ready_for_review");
+    review(task.id);
+    return f.tasks.get(conversationId, task.id)!;
   });
 
   await f.complete("cj-first", "first result", f.task.id);
@@ -3662,7 +3667,7 @@ test("job notices do not duplicate the word job from label()", async (t) => {
   await f.jobs.tick();
   assert.equal(f.submissions.length, 2);
   assert.doesNotMatch(f.submissions[1]!.text, /\bjob\s+job\b/i);
-  assert.match(f.submissions[1]!.text, /O job \d+ \(/);
+  assert.match(f.submissions[1]!.text, /Job \d+ \(/);
 });
 
 test("matchDelegatedTools escapes regex metacharacters and does not match short names in comments or strings", () => {

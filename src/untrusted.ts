@@ -16,7 +16,7 @@ function safeSource(source: string) {
 }
 
 /** Break forged or early-closing wrapper tags inside untrusted content. */
-export function neutralizeUntrustedTags(text: string) {
+function neutralizeUntrustedTags(text: string) {
   return text
     .replace(TAG_MARKUP, (tag) =>
       tag.replace(TAG_NAME, "untrusted-tool-result"),

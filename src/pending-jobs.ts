@@ -416,8 +416,6 @@ function accountsInCatalog(value: unknown, namespace: string): string[] {
 export class PendingJobs {
   private timer?: NodeJS.Timeout;
   private ticking = false;
-  private disabled = false;
-  private disabledReason?: string;
   private lastTick?: {
     at: number;
     rows_polled: number;
@@ -442,8 +440,7 @@ export class PendingJobs {
 
   /** Consultable health status of the jobs poller. */
   health(): {
-    enabled: boolean;
-    reason?: string;
+    enabled: true;
     open_rows: number;
     manifests_count: number;
     last_tick?: {
@@ -465,8 +462,7 @@ export class PendingJobs {
       ? { ...this.lastTickError }
       : undefined;
     return {
-      enabled: !this.disabled,
-      ...(this.disabledReason ? { reason: this.disabledReason } : {}),
+      enabled: true,
       open_rows: openCount,
       manifests_count: this.manifests().length,
       ...(lastTick ? { last_tick: lastTick } : {}),
@@ -477,9 +473,7 @@ export class PendingJobs {
   healthLine(): string {
     const h = this.health();
     const open = `${h.open_rows} open row(s)`;
-    const base = h.enabled
-      ? `Async jobs: active (${open})`
-      : `Async jobs: disabled (reason=${h.reason ?? "disabled"}), ${open}`;
+    const base = `Async jobs: active (${open})`;
     if (!h.last_tick) return base;
     return `${base}; last tick at ${formatTickClock(h.last_tick.at, this.env)} (rows_polled=${h.last_tick.rows_polled} delivered=${h.last_tick.delivered} errors=${h.last_tick.errors})`;
   }
@@ -1588,8 +1582,6 @@ export class PendingJobs {
 
   start() {
     this.ensure();
-    this.disabled = false;
-    this.disabledReason = undefined;
     if (this.timer) return;
     console.info(
       `jobs_poller: started (poll_interval=${this.pollMs() / 1000}s)`,
@@ -1640,7 +1632,6 @@ export class PendingJobs {
   async tick() {
     this.ensure();
     if (this.ticking) return;
-    if (this.disabled) return;
     const pending = this.pending();
     this.ticking = true;
     let deliveredCount = 0;
@@ -2082,7 +2073,7 @@ export class PendingJobs {
       row.run_id = run.run_id;
     }
     if (!isTerminal(run.state) && run.state !== "unknown") {
-      // Alive: only a long wait earns a notice, never "não entregou resultado".
+      // Alive: only a long wait earns a notice, never "did not return a result".
       if (timedOut && !row.notified_at) await this.warn(row, run);
       return false;
     }
@@ -2097,10 +2088,10 @@ export class PendingJobs {
           notice: [
             "An asynchronous job started in this topic did not return a result.",
             row.goal ? `Goal: ${row.goal}` : "",
-            `O job ${this.label(row)} terminou como ${run.status || run.state}.`,
+            `Job ${this.label(row)} ended as ${run.status || run.state}.`,
             run.run_id ? `Provider run: ${run.run_id}.` : "",
             run.error ? `Provider error: ${run.error}` : "",
-            run.num_of_steps ? `Passos executados: ${run.num_of_steps}.` : "",
+            run.num_of_steps ? `Steps run: ${run.num_of_steps}.` : "",
             "Notify the user in one line. Do not start any new jobs.",
           ]
             .filter(Boolean)

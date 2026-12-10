@@ -28,7 +28,7 @@ export type { WebConfig } from "./web-providers.js";
 
 type Env = Record<string, string | undefined>;
 
-export interface ServerTools {
+interface ServerTools {
   trust: "trusted" | "untrusted";
   read: string[];
   write: string[];
@@ -49,7 +49,7 @@ export interface SubagentsConfig {
   thinking: (typeof SUBAGENT_THINKING)[number];
 }
 
-export interface RoleConfig {
+interface RoleConfig {
   instructions: string;
   readOnly: boolean;
   maxTurns: number;
@@ -65,7 +65,7 @@ const SUBAGENT_DEFAULTS: SubagentsConfig = {
 };
 
 /** Default wall clock budget for one interactive turn. */
-export const DEFAULT_INTERACTIVE_BUDGET_MS = 600_000;
+const DEFAULT_INTERACTIVE_BUDGET_MS = 600_000;
 
 export interface DurableTaskConfig {
   maxTurns: number;
@@ -270,7 +270,7 @@ function schemaProblem(value: unknown): string | undefined {
         server.trust !== "trusted" &&
         server.trust !== "untrusted"
       )
-        return `mcp_servers.${name}.trust aceita trusted ou untrusted`;
+        return `mcp_servers.${name}.trust must be trusted or untrusted`;
       if (server.tools === undefined || server.tools === null) continue;
       if (!isRecord(server.tools))
         return `mcp_servers.${name}.tools must be a map`;
@@ -340,7 +340,7 @@ function subagentsFrom(value: unknown): SubagentsConfig {
       `Pi-Agent: subagents.${field} is invalid. Using the default.`,
     );
   if (!isRecord(value)) {
-    invalid("(bloco)");
+    invalid("(block)");
     return SUBAGENT_DEFAULTS;
   }
   const out = { ...SUBAGENT_DEFAULTS };
@@ -704,7 +704,7 @@ export function userConfigPath(env: Env = process.env) {
   return join(env.DATA_DIR?.trim() || "data", "config.yaml");
 }
 
-export function configDirectory(path: string) {
+function configDirectory(path: string) {
   let directory = dirname(path);
   for (;;) {
     try {

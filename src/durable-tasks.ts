@@ -60,15 +60,6 @@ const STATES = [
 ] as const;
 type DurableTaskState = (typeof STATES)[number];
 
-const TRANSITIONS: Record<DurableTaskState, readonly DurableTaskState[]> = {
-  queued: ["running", "interrupted"],
-  running: ["done", "queued", "interrupted", "ready_for_review"],
-  interrupted: ["queued"],
-  ready_for_review: ["done", "queued", "cancelled"],
-  done: [],
-  cancelled: [],
-};
-
 const COLUMNS = {
   creationKey: "TEXT",
   runConversationId: "TEXT",
@@ -88,9 +79,9 @@ const BUDGET_TIMEOUT = "budget_timeout";
 const BUDGET_SUMMARY_MS = 30_000;
 const MAX_ARTIFACT_TEXT_BYTES = 512 * 1024;
 /** Body of a failed run's artifact when its entries were read and held no assistant text. */
-const NO_RUN_TEXT = "[A execução não produziu texto.]";
+const NO_RUN_TEXT = "[The run produced no text.]";
 /** Body of a failed run's artifact when its entries cannot be read there, as at boot. */
-const RUN_TEXT_UNAVAILABLE = "[O texto da execução não está disponível.]";
+const RUN_TEXT_UNAVAILABLE = "[The run text is not available.]";
 /** Characters of artifact content show prints. */
 const SHOW_ARTIFACT_CHARS = 4000;
 /** UTF-8 is at most 4 bytes per character: this many bytes hold one character past the cap. */
@@ -102,7 +93,7 @@ const SHOW_ARTIFACT_READ_BYTES = (SHOW_ARTIFACT_CHARS + 1) * 4;
  * only evidence of a failure: none of them is ever pruned, and interrupted
  * stays until the owner rejects it, which queues it for another attempt.
  */
-export const DURABLE_TASK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DURABLE_TASK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** At most one prune pass per hour of the scheduler clock. */
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const PRUNABLE_STATES = ["done", "cancelled"] as const;
@@ -116,7 +107,6 @@ type Execution = {
     | "conversation"
     | "submit"
     | "harness"
-    | "withProviderAdmission"
     | "readAssistantOutput"
     | "readRunOutput"
     | "queueTopicNotice"
@@ -145,7 +135,7 @@ type Outcome = (
 
 /** One tick's retention pass: rows deleted, rows kept because their directory is
  * not their own under the artifacts root, and failures (rows kept). */
-export type DurableTaskPruneResult = {
+type DurableTaskPruneResult = {
   pruned: number;
   skipped: number;
   failed: number;
@@ -215,11 +205,11 @@ function failedArtifact(
 ) {
   return artifactContent(
     [
-      "A execução não terminou.",
-      `Motivo: ${reasonText(failure.error)}`,
+      "The run did not finish.",
+      `Reason: ${reasonText(failure.error)}`,
       ...(failure.elapsedMs === undefined
         ? []
-        : [`Tempo decorrido: ${elapsedText(failure.elapsedMs)}`]),
+        : [`Elapsed: ${elapsedText(failure.elapsedMs)}`]),
       `Task: ${task.id}`,
       `State: ${task.state}`,
       `Attempt: ${task.attempts}`,
@@ -251,23 +241,23 @@ function writeArtifact(path: string, data: Buffer) {
 }
 
 const STATE_LABELS: Record<DurableTaskState, string> = {
-  queued: "na fila",
-  running: "em execução",
-  ready_for_review: "pronta para revisão",
-  done: "concluída",
-  interrupted: "interrompida",
-  cancelled: "cancelada",
+  queued: "queued",
+  running: "running",
+  ready_for_review: "ready for review",
+  done: "done",
+  interrupted: "interrupted",
+  cancelled: "cancelled",
 };
 /** Stored lastError codes the user reads as a reason; any other value is shown as is. */
 const REASON_LABELS: Record<string, string> = {
-  [BUDGET_TIMEOUT]: "tempo limite esgotado",
-  budget_turns: "limite de turnos esgotado",
-  restart: "reinício do serviço",
+  [BUDGET_TIMEOUT]: "time limit reached",
+  budget_turns: "turn limit reached",
+  restart: "service restart",
 };
 /** Code points of a task goal shown in a one-line listing. */
 export const LIST_GOAL_MAX = 60;
 /** Shortest id prefix the durable_task tool resolves; the full id is 36 characters. */
-export const DURABLE_TASK_ID_PREFIX_MIN = 4;
+const DURABLE_TASK_ID_PREFIX_MIN = 4;
 
 /** The id prefix shown to the user; the full id is 36 characters. */
 export function shortId(id: string) {
@@ -275,12 +265,12 @@ export function shortId(id: string) {
 }
 
 export function durableTaskJobPrefix(id: string) {
-  return `Tarefa ${shortId(id)} · `;
+  return `Task ${shortId(id)} · `;
 }
 
-/** Kilobytes with one decimal and a comma separator: 1126 -> "1,1 KB". */
+/** Kilobytes with one decimal: 1126 -> "1.1 KB". */
 function artifactSizeText(bytes: number) {
-  return `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
 function reasonText(lastError: string) {
@@ -289,12 +279,12 @@ function reasonText(lastError: string) {
 
 /** Tool result of create: one line, no structured value for the model to echo. */
 export function durableTaskCreatedText(task: DurableTask, originModel: string) {
-  const created = `Tarefa ${shortId(task.id)} criada, ${STATE_LABELS[task.state]}`;
+  const created = `Task ${shortId(task.id)} created, ${STATE_LABELS[task.state]}`;
   if (task.modelOverride)
-    return `${created}, com ${task.modelOverride}. O agendador a executa em uma conversa própria.`;
+    return `${created}, with ${task.modelOverride}. The scheduler runs it in its own conversation.`;
   const inherited =
     task.attempts === 0 ? (task.model ?? originModel) : originModel;
-  return `${created}, com o mesmo modelo desta conversa (${inherited}).`;
+  return `${created}, with the same model as this conversation (${inherited}).`;
 }
 
 export function resolveDurableTaskModel(
@@ -305,29 +295,27 @@ export function resolveDurableTaskModel(
   const slash = model.indexOf("/");
   if (!model || /\s/.test(model) || slash === 0 || slash === model.length - 1)
     throw new DurableTaskError(
-      "Tarefa não criada: informe o modelo no formato provedor/modelo.",
+      "Task not created: give the model as provider/model.",
     );
   if (!providers.length)
-    throw new DurableTaskError(
-      "Tarefa não criada: nenhum provedor está configurado.",
-    );
+    throw new DurableTaskError("Task not created: no provider is configured.");
   if (slash === -1) {
     if (providers.length === 1) return `${providers[0]}/${model}`;
-    const count = providers.length === 2 ? "dois" : providers.length;
+    const count = providers.length === 2 ? "two" : providers.length;
     throw new DurableTaskError(
-      `Tarefa não criada: informe o provedor, porque há ${count} configurados (${providers.join(", ")}). Use provedor/modelo.`,
+      `Task not created: name the provider, because ${count} are configured (${providers.join(", ")}). Use provider/model.`,
     );
   }
   const provider = model.slice(0, slash);
   if (!providers.includes(provider))
     throw new DurableTaskError(
-      `Tarefa não criada: o provedor "${provider}" não está configurado. Provedores configurados: ${providers.join(", ")}. Use provedor/modelo.`,
+      `Task not created: provider "${provider}" is not configured. Configured providers: ${providers.join(", ")}. Use provider/model.`,
     );
   return model;
 }
 
 export function durableTaskListText(tasks: DurableTask[], now: number) {
-  if (!tasks.length) return "Nenhuma tarefa durável nesta conversa.";
+  if (!tasks.length) return "No durable tasks in this conversation.";
   const lines = tasks.map((task) => {
     const goal = [...task.goal.replace(/\s+/g, " ").trim()];
     const excerpt =
@@ -335,14 +323,14 @@ export function durableTaskListText(tasks: DurableTask[], now: number) {
         ? `${goal.slice(0, LIST_GOAL_MAX).join("")}…`
         : goal.join("");
     const model = task.model ? ` · ${task.model}` : "";
-    return `${shortId(task.id)} ${STATE_LABELS[task.state]}, há ${elapsedText(now - task.createdAt)}, ${excerpt}${model}`;
+    return `${shortId(task.id)} ${STATE_LABELS[task.state]}, ${elapsedText(now - task.createdAt)} ago, ${excerpt}${model}`;
   });
-  const count = tasks.length === 1 ? "1 tarefa" : `${tasks.length} tarefas`;
-  return [`${count} nesta conversa:`, ...lines].join("\n");
+  const count = tasks.length === 1 ? "1 task" : `${tasks.length} tasks`;
+  return [`${count} in this conversation:`, ...lines].join("\n");
 }
 
 /** Prefix of an artifact file; null when it could not be read. */
-export type DurableTaskArtifactRead = {
+type DurableTaskArtifactRead = {
   text: string;
   bytes: number;
   truncated: boolean;
@@ -355,27 +343,27 @@ export function durableTaskShowText(
   artifact: DurableTaskArtifactRead = null,
 ) {
   const lines = [
-    `Tarefa ${shortId(task.id)}, ${STATE_LABELS[task.state]}`,
-    `Objetivo: ${task.goal}`,
-    `Criada em ${formatDayClock(task.createdAt, env)}, atualizada em ${formatDayClock(task.updatedAt, env)}`,
+    `Task ${shortId(task.id)}, ${STATE_LABELS[task.state]}`,
+    `Goal: ${task.goal}`,
+    `Created ${formatDayClock(task.createdAt, env)}, updated ${formatDayClock(task.updatedAt, env)}`,
   ];
-  if (task.model) lines.push(`Modelo: ${task.model}`);
-  if (task.lastError) lines.push(`Último erro: ${reasonText(task.lastError)}`);
+  if (task.model) lines.push(`Model: ${task.model}`);
+  if (task.lastError) lines.push(`Last error: ${reasonText(task.lastError)}`);
   if (artifactPath)
     lines.push(
-      `Artefato versão ${task.artifactVersion}, ${artifactSizeText(task.artifactBytes ?? 0)}, ${artifactPath}`,
+      `Artifact version ${task.artifactVersion}, ${artifactSizeText(task.artifactBytes ?? 0)}, ${artifactPath}`,
     );
   if (task.state === "ready_for_review")
-    lines.push('Para fechar, responda "aceito".');
-  if (shortId(task.id) !== task.id) lines.push(`ID completo: ${task.id}`);
+    lines.push('To close it, reply "accept".');
+  if (shortId(task.id) !== task.id) lines.push(`Full ID: ${task.id}`);
   if (artifactPath) {
     lines.push("");
-    if (!artifact) lines.push("Não foi possível ler o conteúdo do artefato.");
+    if (!artifact) lines.push("Could not read the artifact content.");
     else {
       lines.push(artifact.text);
       if (artifact.truncated)
         lines.push(
-          `[mostrando os primeiros ${SHOW_ARTIFACT_CHARS} caracteres de ${artifactSizeText(artifact.bytes)}]`,
+          `[showing the first ${SHOW_ARTIFACT_CHARS} characters of ${artifactSizeText(artifact.bytes)}]`,
         );
     }
   }
@@ -383,15 +371,15 @@ export function durableTaskShowText(
 }
 
 export function durableTaskAcceptedText(task: DurableTask) {
-  return `Tarefa ${shortId(task.id)} ${STATE_LABELS[task.state]}.`;
+  return `Task ${shortId(task.id)} ${STATE_LABELS[task.state]}.`;
 }
 
 export function durableTaskRejectedText(task: DurableTask) {
-  return `Tarefa ${shortId(task.id)} de volta à fila; ela roda de novo em cerca de um minuto e o motivo fica registrado.`;
+  return `Task ${shortId(task.id)} is back in the queue; it runs again in about a minute and the reason is recorded.`;
 }
 
 export function durableTaskSteeredText(task: DurableTask) {
-  return `Mensagem entregue à tarefa ${shortId(task.id)}.`;
+  return `Message delivered to task ${shortId(task.id)}.`;
 }
 
 /**
@@ -399,16 +387,16 @@ export function durableTaskSteeredText(task: DurableTask) {
  * No goal, full id or path; show gives those.
  */
 export function durableTaskTerminalNoticeText(task: DurableTask) {
-  const heading = `Tarefa ${shortId(task.id)} ${STATE_LABELS[task.state]}`;
+  const heading = `Task ${shortId(task.id)} ${STATE_LABELS[task.state]}`;
   if (task.state === "ready_for_review" && task.artifactBytes !== null)
     return [
       `${heading} (v${task.artifactVersion}, ${artifactSizeText(task.artifactBytes)})`,
-      'Responda "aceito" para fechar, ou "refaça: <motivo>" para eu rodar de novo.',
+      'Reply "accept" to close it, or "redo: <reason>" to run it again.',
     ].join("\n");
   if (task.state === "interrupted")
     return [
       heading,
-      `Motivo: ${task.lastError ? reasonText(task.lastError) : "não informado"}`,
+      `Reason: ${task.lastError ? reasonText(task.lastError) : "not given"}`,
     ].join("\n");
   return heading;
 }
@@ -417,9 +405,9 @@ export function durableTaskTerminalNoticeText(task: DurableTask) {
 export function durableTaskRestartNoticeText(ids: string[]) {
   return [
     ids.length === 1
-      ? `Tarefa ${shortId(ids[0]!)} interrompida`
-      : `${ids.length} tarefas interrompidas`,
-    `Motivo: ${REASON_LABELS.restart}`,
+      ? `Task ${shortId(ids[0]!)} interrupted`
+      : `${ids.length} tasks interrupted`,
+    `Reason: ${REASON_LABELS.restart}`,
   ].join("\n");
 }
 
@@ -674,33 +662,6 @@ export class DurableTasks {
     return matches[0]?.id ?? ref;
   }
 
-  transition(
-    conversationId: string,
-    id: string,
-    state: DurableTaskState,
-    lastError: string | null = null,
-  ) {
-    const prior = this.get(conversationId, id);
-    if (!prior) throw new DurableTaskError("Durable task not found");
-    if (!TRANSITIONS[prior.state]?.includes(state))
-      throw new DurableTaskError(
-        `Invalid durable task transition ${prior.state} -> ${state}`,
-      );
-    const updated = this.store.get<DurableTask>(
-      "UPDATE durable_tasks SET state=?,updatedAt=?,lastError=? WHERE conversationId=? AND id=? AND state=? AND artifactVersion=? RETURNING *",
-      state,
-      this.clock(),
-      lastError,
-      conversationId,
-      id,
-      prior.state,
-      prior.artifactVersion,
-    );
-    if (!updated)
-      throw new DurableTaskError("Durable task changed before transition");
-    return updated;
-  }
-
   accept(
     conversationId: string,
     id: string,
@@ -894,14 +855,12 @@ export class DurableTasks {
   /**
    * Prunes first (at most once an hour), then claims. The prune is synchronous
    * and never throws, so it cannot delay or fail the claim; running it ahead of
-   * the settlement guard keeps one long run from postponing retention, and it
-   * never holds provider admission. Returns the prune counts, or undefined
-   * when no prune ran.
+   * the settlement guard keeps one long run from postponing retention.
+   * Returns the prune counts, or undefined when no prune ran.
    */
   async tick(): Promise<DurableTaskPruneResult | undefined> {
     if (!this.execution || this.shutdown.signal.aborted) return;
     const pruned = this.prune();
-    if (this.store.credentialMutation) return pruned;
     if (this.settlement) {
       const { taskId, conversation } = this.activeRun!;
       if (
@@ -919,11 +878,16 @@ export class DurableTasks {
       });
       await settlement;
     }
-    const { runtime, config } = this.execution;
-    await runtime.withProviderAdmission(async () => {
-      const now = this.clock();
-      const task = this.store.get<Attempt & { claimedInput: string | null }>(
-        `WITH candidate AS MATERIALIZED (
+    await this.claim();
+    return pruned;
+  }
+
+  /** Claims the next due task and submits its run. */
+  private async claim() {
+    const { runtime, config } = this.execution!;
+    const now = this.clock();
+    const task = this.store.get<Attempt & { claimedInput: string | null }>(
+      `WITH candidate AS MATERIALIZED (
            SELECT rowid, pendingInput FROM durable_tasks
            WHERE state='queued' AND (nextRun IS NULL OR nextRun<=?)
            ORDER BY COALESCE(nextRun, createdAt), rowid LIMIT 1
@@ -933,104 +897,95 @@ export class DurableTasks {
          WHERE state='queued' AND rowid=(SELECT rowid FROM candidate)
            AND NOT EXISTS (SELECT 1 FROM durable_tasks WHERE state='running')
          RETURNING *, (SELECT pendingInput FROM candidate) AS claimedInput`,
-        now,
-        now,
-        Math.min(now + config.wallClockMs, Number.MAX_SAFE_INTEGER),
-      );
-      if (!task) return;
-      let attempt: Attempt = { ...task, model: null, effort: null };
-      try {
-        if (this.clock() >= task.deadlineAt) {
-          // Nothing was submitted in this attempt, so it wrote no text.
-          this.settle(attempt, {
-            kind: "budget",
-            error: BUDGET_TIMEOUT,
-            text: "",
-          });
-          return;
-        }
-        const runId =
-          task.runConversationId ?? (await runtime.create("Durable task"));
-        if (runId === task.conversationId)
-          throw new DurableTaskError(
-            "Execution conversation matches the origin",
-          );
-        if (
-          !task.runConversationId &&
-          !this.store.run(
-            `UPDATE durable_tasks SET runConversationId=?
-           WHERE id=? AND state='running' AND attempts=?`,
-            runId,
-            task.id,
-            task.attempts,
-          ).changes
-        )
-          return;
-        const conversation = await runtime.conversation(runId);
-        const { model, effort } = await this.attemptSettings(task, runtime);
-        const slash = model.indexOf("/");
-        await conversation.configure(
-          {
-            maxTurns: task.budgetTurns
-              ? Math.min(task.budgetTurns, DURABLE_TASK_MAX_TURNS)
-              : config.maxTurns,
-            model: {
-              provider: model.slice(0, slash),
-              modelId: model.slice(slash + 1),
-            },
-            thinkingLevel: effort,
-          },
-          context,
-        );
-        if (this.clock() >= task.deadlineAt) {
-          // Nothing was submitted in this attempt, so it wrote no text.
-          this.settle(attempt, {
-            kind: "budget",
-            error: BUDGET_TIMEOUT,
-            text: "",
-          });
-          return;
-        }
-        if (
-          !this.store.run(
-            `UPDATE durable_tasks SET model=?, effort=?
-             WHERE id=? AND state='running' AND attempts=?`,
-            model,
-            effort,
-            task.id,
-            task.attempts,
-          ).changes
-        )
-          return;
-        attempt = { ...task, model, effort };
-        const { submissionId } = await runtime.submit(
-          runId,
-          requestIdFor(task),
-          task.claimedInput === null
-            ? task.goal
-            : `${task.goal}\n\nResult of the job you dispatched:\n${wrapUntrustedToolResult("dispatched job", task.claimedInput)}`,
-          "task",
-          null,
-        );
-        this.activeRun = { taskId: task.id, conversation };
-        this.settlement = this.watch(
-          attempt,
-          conversation,
-          submissionId,
-          runtime,
-        )
-          .catch((error: unknown) =>
-            logFailure("Durable task settlement failed", error),
-          )
-          .finally(() => {
-            this.activeRun = undefined;
-            this.settlement = undefined;
-          });
-      } catch (error) {
-        this.settle(attempt, this.failure(attempt, error));
+      now,
+      now,
+      Math.min(now + config.wallClockMs, Number.MAX_SAFE_INTEGER),
+    );
+    if (!task) return;
+    let attempt: Attempt = { ...task, model: null, effort: null };
+    try {
+      if (this.clock() >= task.deadlineAt) {
+        // Nothing was submitted in this attempt, so it wrote no text.
+        this.settle(attempt, {
+          kind: "budget",
+          error: BUDGET_TIMEOUT,
+          text: "",
+        });
+        return;
       }
-    });
-    return pruned;
+      const runId =
+        task.runConversationId ?? (await runtime.create("Durable task"));
+      if (runId === task.conversationId)
+        throw new DurableTaskError("Execution conversation matches the origin");
+      if (
+        !task.runConversationId &&
+        !this.store.run(
+          `UPDATE durable_tasks SET runConversationId=?
+           WHERE id=? AND state='running' AND attempts=?`,
+          runId,
+          task.id,
+          task.attempts,
+        ).changes
+      )
+        return;
+      const conversation = await runtime.conversation(runId);
+      const { model, effort } = await this.attemptSettings(task, runtime);
+      const slash = model.indexOf("/");
+      await conversation.configure(
+        {
+          maxTurns: task.budgetTurns
+            ? Math.min(task.budgetTurns, DURABLE_TASK_MAX_TURNS)
+            : config.maxTurns,
+          model: {
+            provider: model.slice(0, slash),
+            modelId: model.slice(slash + 1),
+          },
+          thinkingLevel: effort,
+        },
+        context,
+      );
+      if (this.clock() >= task.deadlineAt) {
+        // Nothing was submitted in this attempt, so it wrote no text.
+        this.settle(attempt, {
+          kind: "budget",
+          error: BUDGET_TIMEOUT,
+          text: "",
+        });
+        return;
+      }
+      if (
+        !this.store.run(
+          `UPDATE durable_tasks SET model=?, effort=?
+             WHERE id=? AND state='running' AND attempts=?`,
+          model,
+          effort,
+          task.id,
+          task.attempts,
+        ).changes
+      )
+        return;
+      attempt = { ...task, model, effort };
+      const { submissionId } = await runtime.submit(
+        runId,
+        requestIdFor(task),
+        task.claimedInput === null
+          ? task.goal
+          : `${task.goal}\n\nResult of the job you dispatched:\n${wrapUntrustedToolResult("dispatched job", task.claimedInput)}`,
+        "task",
+        null,
+      );
+      this.activeRun = { taskId: task.id, conversation };
+      this.settlement = this.watch(attempt, conversation, submissionId, runtime)
+        .catch((error: unknown) =>
+          logFailure("Durable task settlement failed", error),
+        )
+        .finally(() => {
+          this.activeRun = undefined;
+          this.settlement = undefined;
+        });
+    } catch (error) {
+      this.settle(attempt, this.failure(attempt, error));
+    }
   }
 
   /**

@@ -14,7 +14,7 @@ const PROMPT = [
   "tables, charts, or error messages. Do not invent anything that is not visible.",
 ].join(" ");
 
-export function openAiCompatibleBaseUrl(baseUrl: string): string {
+function openAiCompatibleBaseUrl(baseUrl: string): string {
   const withoutTrailingSlash = baseUrl.replace(/\/+$/, "");
   let url: URL;
   try {

@@ -349,7 +349,7 @@ export function readConfig(
   const envToken =
     fromEnv && !/replace_with/i.test(fromEnv) ? fromEnv : undefined;
   if (envToken && !validTelegramToken(envToken))
-    throw new Error("Configure TELEGRAM_BOT_TOKEN ou TELEGRAM_BOT_TOKEN_FILE.");
+    throw new Error("Configure TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN_FILE.");
   const token = envToken || telegram?.token;
   const allowlist = (
     value: string | undefined,
@@ -375,14 +375,14 @@ export function readConfig(
     )
       throw new Error(
         `${name} is invalid: use comma-separated numeric IDs${
-          negative ? " (supergrupos nativos com ID negativo)" : ""
+          negative ? " (native supergroups use negative IDs)" : ""
         }.`,
       );
     return [...new Set(rows)];
   };
   if (!token) throw new SetupRequiredError("Telegram token");
   if (!validTelegramToken(token))
-    throw new Error("Configure TELEGRAM_BOT_TOKEN ou TELEGRAM_BOT_TOKEN_FILE.");
+    throw new Error("Configure TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN_FILE.");
   const usersSource =
     env.TELEGRAM_ALLOWED_USERS?.trim() || telegram?.users?.join(",");
   if (!usersSource) throw new SetupRequiredError("allowed Telegram users");
@@ -561,7 +561,7 @@ export async function discoverLlmModels(
   const response = await requestModels(baseUrl, apiKey, fetchImpl);
   // 401/403 point at the key; 404 usually means a missing version segment.
   if (!response.ok)
-    throw new Error(`endpoint LLM respondeu HTTP ${response.status}`);
+    throw new Error(`LLM endpoint answered HTTP ${response.status}`);
   const payload: unknown = await response.json();
   const rows = Array.isArray(payload)
     ? payload

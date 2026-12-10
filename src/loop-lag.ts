@@ -8,7 +8,7 @@
  */
 import { monitorEventLoopDelay } from "node:perf_hooks";
 
-export interface LoopLag {
+interface LoopLag {
   p95Ms: number;
   maxMs: number;
 }

@@ -16,7 +16,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Telegram } from "../src/telegram.js";
 
 test(
-  "SIGKILL mid-model, external effect and Telegram send resumes input without replaying uncertain effects",
+  "SIGKILL mid-model and mid Telegram send resumes input without replaying the uncertain send",
   { timeout: 45000 },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "pi-agent-crash-"));
@@ -40,7 +40,7 @@ test(
         child.stdout.on("data", (chunk) => {
           output += chunk.toString();
           if (
-            ["MODEL_PENDING", "ACTION_PENDING", "DELIVERY_PENDING"].every((s) =>
+            ["MODEL_PENDING", "DELIVERY_PENDING"].every((s) =>
               output.includes(s),
             )
           ) {
@@ -72,7 +72,6 @@ test(
       )!.id;
       await (await app.conversation(id)).waitForIdle(context);
       await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(app.store.actions(id)[0].state, "uncertain");
       const telegram = new Telegram(
         app,
         {
@@ -96,7 +95,7 @@ test(
       const snapshot = await app.snapshot(id);
       assert.equal(
         snapshot.view.entries.filter((e) => e.kind === "pi.user").length,
-        2,
+        1,
       );
       assert.ok(
         snapshot.view.entries.some(

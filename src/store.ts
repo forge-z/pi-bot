@@ -14,16 +14,6 @@ import type {
   AuthOperationOptions,
 } from "@earendil-works/pi-ai";
 
-export interface Action {
-  id: string;
-  conversationId: string;
-  server: string;
-  tool: string;
-  args: string;
-  state: string;
-  result: string | null;
-  evidence: string;
-}
 export interface RequestRow {
   conversationId: string;
   requestId: string;
@@ -63,8 +53,6 @@ function whatsAppText(text: string) {
 
 export class Store {
   readonly db: DatabaseSync;
-  credentialMutation = false;
-  providerAdmissions = 0;
   constructor(
     dir: string,
     { initialize = true }: { initialize?: boolean } = {},
@@ -169,9 +157,6 @@ export class Store {
       this.db.exec("RELEASE SAVEPOINT telegram_legacy_migration");
       throw error;
     }
-    this.db.exec(
-      "INSERT OR IGNORE INTO conversation_archive_versions SELECT conversationId,deletedAt FROM conversation_lifecycle WHERE deletedAt IS NOT NULL",
-    );
     // Migrate old mappings once. An explicitly removed grant must stay removed
     // after restart rather than being silently recreated from a stale mapping.
     if (!hadGrants)
@@ -351,7 +336,7 @@ export class Store {
         );
     }
     this.db.exec(
-      "UPDATE actions SET state='uncertain' WHERE state='running'; UPDATE deliveries SET state='uncertain' WHERE state='sending';",
+      "UPDATE deliveries SET state='uncertain' WHERE state='sending';",
     );
   }
   /** Atomic both on its own and nested in a caller's transaction; `run` must stay synchronous. */
@@ -509,12 +494,6 @@ export class Store {
       "SELECT version FROM telegram_connection_version WHERE id=1",
     )!.version;
     return `${grant}:${connection}`;
-  }
-  actions(conversationId: string) {
-    return this.all<Action>(
-      "SELECT * FROM actions WHERE conversationId=? ORDER BY rowid",
-      conversationId,
-    );
   }
   telegramThread(conversationId: string) {
     return this.get<{ messageThreadId: number }>(

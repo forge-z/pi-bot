@@ -1094,7 +1094,9 @@ test("a deleted replyTo is delivered as a normal topic message", async () => {
     assert.equal(f.sent[0]!.thread, 9);
     assert.match(f.sent[0]!.text, /Ainda vale/);
     assert.ok(
-      lines.some((line) => /replyTo=77/.test(line) && /sem reply/.test(line)),
+      lines.some(
+        (line) => /replyTo=77/.test(line) && /without a reply/.test(line),
+      ),
       JSON.stringify(lines),
     );
   } finally {

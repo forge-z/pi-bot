@@ -21,7 +21,7 @@ import {
 type Env = Record<string, string | undefined>;
 export type WebKeys = Partial<Record<RemoteWebProvider, string>>;
 
-export function webCredentialId(provider: RemoteWebProvider) {
+function webCredentialId(provider: RemoteWebProvider) {
   return `web:${provider}`;
 }
 

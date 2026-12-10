@@ -216,7 +216,7 @@ test("MODEL_ACCOUNTS adds instances; llm stays llm and configured ids reflect ac
     );
     assert.throws(
       () => resolveDurableTaskModel("openai:sem-chave/gpt-x", configured),
-      /não está configurado/,
+      /is not configured/,
     );
     // Names never carry the credential.
     assert.doesNotMatch(

@@ -23,26 +23,26 @@ import { loopLag, startLoopLag } from "./loop-lag.js";
 import { appendTurnRecord } from "./telemetry-log.js";
 
 /** The one switch. False: no turn is tracked and every hook returns at once. */
-export const TURN_TELEMETRY_ENABLED = true;
+const TURN_TELEMETRY_ENABLED = true;
 export const TURN_TELEMETRY_LINE = "turn_telemetry";
 /** Per-turn MCP call entries kept; the rest only count. */
 export const MAX_MCP_CALL_ENTRIES = 8;
 /** Per-turn MCP catalogs kept; the rest only count. */
 export const MAX_CATALOG_ENTRIES = 16;
 /** Delivery batches a turn waits for before it is emitted. */
-export const MAX_DELIVERY_PREFIXES = 8;
+const MAX_DELIVERY_PREFIXES = 8;
 /** Turns tracked at once. A turn past the cap is not measured. */
-export const MAX_ACTIVE_TURNS = 256;
+const MAX_ACTIVE_TURNS = 256;
 /** Finished turns waiting for their reply to be sent. */
-export const MAX_PARKED_TURNS = 32;
+const MAX_PARKED_TURNS = 32;
 /** A finished turn whose reply has not left after this is emitted as pending. */
 export const DELIVERY_WAIT_MS = 120_000;
 
-export interface SqliteTotals {
+interface SqliteTotals {
   queries: number;
   ms: number;
 }
-export interface CatalogSize {
+interface CatalogSize {
   server: string;
   /** Tools of this server whose schema is in the prompt. */
   tools: number;
@@ -60,7 +60,7 @@ export interface PromptSize {
   catalogs: CatalogSize[];
   catalogsDropped: number;
 }
-export interface McpCallEntry {
+interface McpCallEntry {
   server: string;
   tool: string;
   ms: number;

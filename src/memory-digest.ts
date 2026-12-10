@@ -24,9 +24,9 @@ type Complete = (
   signal: AbortSignal,
 ) => Promise<AssistantMessage>;
 
-export type DigestSkip = "empty" | "unverified" | "over_cap" | "invalid";
+type DigestSkip = "empty" | "unverified" | "over_cap" | "invalid";
 
-export interface MemoryDigestDeps {
+interface MemoryDigestDeps {
   dir: string;
   store: Store;
   complete: Complete;
@@ -36,7 +36,7 @@ export interface MemoryDigestDeps {
   signal?: AbortSignal;
 }
 
-export interface MemoryDigestResult {
+interface MemoryDigestResult {
   status:
     "written" | DigestSkip | "model_error" | "read_failed" | "write_failed";
   text?: string;

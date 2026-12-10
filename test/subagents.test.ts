@@ -666,7 +666,7 @@ test("usage reports children apart, sums to the harness total, and never counts 
   }
 });
 
-test("restart skips children in recovery, and a purge removes them with the parent", async () => {
+test("restart skips children in recovery", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-subagents-"));
   const script = {
     config: ENABLED,
@@ -696,16 +696,6 @@ test("restart skips children in recovery, and a purge removes them with the pare
       .all<{ id: string }>("SELECT id FROM conversations")
       .map((row) => String(row.id));
     assert.deepEqual(listed, [id]);
-    const archived = await fixture.app.deleteConversation(id);
-    await fixture.app.purgeConversation(id, true, archived.deletedAt);
-    for (const child of childIds) {
-      const record = await fixture.app.harness.commit(
-        (tx) => tx.conversation(Number(child) as ConversationId),
-        context,
-      );
-      assert.equal(record, undefined);
-    }
-    assert.deepEqual(await children(fixture.app, id), []);
   } finally {
     await close(fixture);
   }

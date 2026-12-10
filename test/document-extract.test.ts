@@ -304,9 +304,9 @@ test("PDF without a text layer is refused as scanned, never as empty success", a
   });
   assert.equal(result.ok, false);
   assert.ok(!result.ok);
-  assert.match(result.error, /imagem digitalizada/);
-  assert.match(result.error, /prints/);
-  assert.match(result.error, /texto/);
+  assert.match(result.error, /scanned image/);
+  assert.match(result.error, /screenshots/);
+  assert.match(result.error, /text/);
 });
 
 // --------------------------------------------------------------- zip limits
@@ -323,7 +323,7 @@ test("a zip bomb is refused inside the extraction timeout", async () => {
   const elapsed = performance.now() - started;
   assert.equal(result.ok, false);
   assert.ok(!result.ok);
-  assert.match(result.error, /limite de segurança/);
+  assert.match(result.error, /safety limit/);
   assert.ok(elapsed < 10_000, `took ${elapsed}ms`);
 });
 
@@ -337,7 +337,7 @@ test("a ZIP with more than MAX_EXTRACT_ENTRIES entries is refused", async () => 
   const result = await extractDocument(crowded, { fileName: "doc.docx" });
   assert.equal(result.ok, false);
   assert.ok(!result.ok);
-  assert.match(result.error, /partes demais/);
+  assert.match(result.error, /too many parts/);
 });
 
 test("attachments over each type ceiling are refused before extraction", async () => {
@@ -365,7 +365,7 @@ test("documentTurn mirrors the text document header, caption and budget notice",
   assert.equal(typeof turn, "string");
   assert.match(
     turn,
-    /^\[document · \{"origin":"document","file":"documento\.docx","bytes":\d+,"chars":500\}\]\nleia isto\n\[aviso: conteúdo truncado; mantidos os primeiros \d+ de 500 caracteres\]\n/,
+    /^\[document · \{"origin":"document","file":"documento\.docx","bytes":\d+,"chars":500\}\]\nleia isto\n\[notice: content truncated; kept the first \d+ of 500 characters\]\n/,
   );
   assert.ok(turn.length <= 180, `${turn.length} > 180`);
 });

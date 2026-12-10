@@ -69,7 +69,7 @@ test("a binary mime type wins over an allowed extension, and the refusal says so
     });
     assert.equal(verdict.ok, false, mimeType);
     assert.ok(!verdict.ok && verdict.message.includes(mimeType), mimeType);
-    assert.match(!verdict.ok ? verdict.message : "", /binário/);
+    assert.match(!verdict.ok ? verdict.message : "", /binary/);
   }
 });
 
@@ -86,8 +86,11 @@ test("the 1 MiB ceiling accepts exactly 1048576 bytes and refuses one more", () 
 test("invalid UTF-8 is refused as binary", () => {
   const decoded = decodeTextDocument(new Uint8Array([0xff, 0xfe, 0x00, 0x41]));
   assert.equal(decoded.ok, false);
-  assert.match(!decoded.ok ? decoded.error : "", /só leio arquivos de texto/);
-  assert.match(!decoded.ok ? decoded.error : "", /parece binário/);
+  assert.match(
+    !decoded.ok ? decoded.error : "",
+    /I only read UTF-8 text files/,
+  );
+  assert.match(!decoded.ok ? decoded.error : "", /looks binary/);
 });
 
 test("valid UTF-8 with NUL bytes (UTF-16 without BOM) is refused as binary", () => {
@@ -95,7 +98,7 @@ test("valid UTF-8 with NUL bytes (UTF-16 without BOM) is refused as binary", () 
     new Uint8Array(Buffer.from("o\0l\0a\0", "latin1")),
   );
   assert.equal(decoded.ok, false);
-  assert.match(!decoded.ok ? decoded.error : "", /parece binário/);
+  assert.match(!decoded.ok ? decoded.error : "", /looks binary/);
 });
 
 test("a leading BOM is removed", () => {
@@ -372,7 +375,7 @@ test("invalid UTF-8 reaches the model as a refusal, not as content", async () =>
     const text = await f.lastUserText();
     assert.match(
       text,
-      /^\[document · \{"origin":"document","file":"dados\.txt","error":"só leio arquivos de texto[^"]*parece binário[^"]*"\}\]/,
+      /^\[document · \{"origin":"document","file":"dados\.txt","error":"I only read UTF-8 text files[^"]*looks binary[^"]*"\}\]/,
     );
   } finally {
     await f.close();
@@ -389,7 +392,7 @@ test("a file larger than one turn can hold is admitted truncated, with the notic
     const text = await f.lastUserText();
     assert.match(
       text,
-      /^\[document · \{"origin":"document","file":"longo\.txt","bytes":150000,"chars":150000\}\]\n\[aviso: conteúdo truncado; mantidos os primeiros \d+ de 150000 caracteres\]\nx/,
+      /^\[document · \{"origin":"document","file":"longo\.txt","bytes":150000,"chars":150000\}\]\n\[notice: content truncated; kept the first \d+ of 150000 characters\]\nx/,
     );
     assert.ok(!f.views.some((view) => /Invalid message/.test(view)));
   } finally {
@@ -424,7 +427,7 @@ test("a failed download is admitted as an error and the transport error never le
       document: { file_id: "doc-y", file_name: "notas.md" },
     });
     const text = await f.lastUserText();
-    assert.match(text, /"error":"não consegui baixar o arquivo"/);
+    assert.match(text, /"error":"I could not download the file"/);
     assert.ok(!text.includes("secret"));
   } finally {
     await f.close();
@@ -495,7 +498,7 @@ test("a .txt sent as application/octet-stream is refused and the answer names th
     assert.deepEqual(f.downloads, []);
     const answer = f.views.at(-1)!;
     assert.match(answer, /application\/octet-stream/);
-    assert.match(answer, /binário/);
+    assert.match(answer, /binary/);
     assert.equal(f.app.telegramChats.selection(f.owner), undefined);
   } finally {
     await f.close();
@@ -506,7 +509,7 @@ test("other attachments (sticker) still get the refusal and are not admitted", a
   const f = await fixture();
   try {
     await f.receive({ sticker: { file_id: "st-1" } } as never);
-    assert.match(f.views.at(-1)!, /mensagens de voz/);
+    assert.match(f.views.at(-1)!, /voice messages/);
     assert.equal(f.app.telegramChats.selection(f.owner), undefined);
   } finally {
     await f.close();

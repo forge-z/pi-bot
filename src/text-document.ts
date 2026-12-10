@@ -9,7 +9,7 @@ export const MAX_TEXT_DOCUMENT_BYTES = 1024 * 1024;
 /** Characters (UTF-16 code units, as String#length counts) kept from one file. */
 export const MAX_TEXT_DOCUMENT_CHARS = 100_000;
 
-export const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
   "txt",
   "md",
   "markdown",
@@ -61,17 +61,17 @@ const BINARY_MIME =
   /^(?:application\/(?:pdf|zip|octet-stream)|image\/.+|audio\/.+|video\/.+)$/;
 
 /** What the bot reads, for every attachment it refuses. */
-export const ATTACHMENTS_READ =
-  "Leio arquivos de texto (.txt, .md, .csv, .json, .py e outros), PDF e documentos do Office (docx, xlsx, pptx), imagens (JPEG/PNG/WebP/GIF) e mensagens de voz.";
-export const TEXT_DOCUMENT_UNSUPPORTED = `Anexo recebido, mas não consigo ler este tipo de arquivo. ${ATTACHMENTS_READ}`;
+const ATTACHMENTS_READ =
+  "I can read text files (.txt, .md, .csv, .json, .py and others), PDF and Office documents (docx, xlsx, pptx), images (JPEG/PNG/WebP/GIF) and voice messages.";
+export const TEXT_DOCUMENT_UNSUPPORTED = `Attachment received, but I cannot read this file type. ${ATTACHMENTS_READ}`;
 export const TEXT_DOCUMENT_TOO_LARGE =
-  "o arquivo passa do limite de 1 MiB (1048576 bytes) para arquivos de texto";
-export const TEXT_DOCUMENT_BINARY =
-  "só leio arquivos de texto em UTF-8, e este arquivo parece binário";
-export const TEXT_DOCUMENT_DOWNLOAD_FAILED = "não consegui baixar o arquivo";
+  "the file is over the 1 MiB (1048576 bytes) limit for text files";
+const TEXT_DOCUMENT_BINARY =
+  "I only read UTF-8 text files, and this file looks binary";
+export const TEXT_DOCUMENT_DOWNLOAD_FAILED = "I could not download the file";
 
-export type TextDocumentInfo = { fileName?: string; mimeType?: string };
-export type TextDocumentVerdict = { ok: true } | { ok: false; message: string };
+type TextDocumentInfo = { fileName?: string; mimeType?: string };
+type TextDocumentVerdict = { ok: true } | { ok: false; message: string };
 
 /** Lowercase type without parameters: "Text/Plain; charset=x" -> "text/plain". */
 function mimeOf(value?: string) {
@@ -95,10 +95,12 @@ export function textDocumentVerdict(
   if (mime && BINARY_MIME.test(mime)) {
     // Only a plain token is echoed back; anything odd stays generic.
     const shown = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime) ? ` (${mime})` : "";
-    const despite = textExtension ? `, mesmo com a extensão .${extension}` : "";
+    const despite = textExtension
+      ? `, even with the .${extension} extension`
+      : "";
     return {
       ok: false,
-      message: `Anexo recebido, mas o tipo informado${shown} é binário, então não leio o arquivo como texto${despite}. ${ATTACHMENTS_READ}`,
+      message: `Attachment received, but its declared type${shown} is binary, so I do not read the file as text${despite}. ${ATTACHMENTS_READ}`,
     };
   }
   if (
@@ -109,7 +111,7 @@ export function textDocumentVerdict(
   return { ok: false, message: TEXT_DOCUMENT_UNSUPPORTED };
 }
 
-export type DecodedTextDocument =
+type DecodedTextDocument =
   | {
       ok: true;
       /** The kept text, BOM removed, at most `maxChars` long. */
@@ -159,7 +161,7 @@ function keep(text: string, max: number) {
 }
 
 function truncationNotice(kept: number, chars: number) {
-  return `[aviso: conteúdo truncado; mantidos os primeiros ${kept} de ${chars} caracteres]`;
+  return `[notice: content truncated; kept the first ${kept} of ${chars} characters]`;
 }
 
 /** The header the model reads when a document could not be read. */

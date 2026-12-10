@@ -3208,7 +3208,7 @@ test("video and non-image documents get the Telegram notice and do not start a t
   });
   assert.equal(video?.unsupported, true);
   assert.match(video?.text ?? "", /images and voice/i);
-  assert.doesNotMatch(video?.text ?? "", /PDF|Office|Leio arquivos/);
+  assert.doesNotMatch(video?.text ?? "", /PDF|Office|I can read text files/);
   assert.equal((video?.text ?? "").includes("look"), false);
   const pdf = admitWhatsAppMessage({
     raw: {
@@ -3262,7 +3262,7 @@ test("video and non-image documents get the Telegram notice and do not start a t
       "SELECT * FROM deliveries WHERE id LIKE 'whatsapp:unsupported:%'",
     );
     assert.match(notice?.text ?? "", /images and voice/i);
-    assert.doesNotMatch(notice?.text ?? "", /PDF|Office|Leio arquivos/);
+    assert.doesNotMatch(notice?.text ?? "", /PDF|Office|I can read text files/);
     assert.equal(notice?.parseMode, null);
   } finally {
     await gateway.close();

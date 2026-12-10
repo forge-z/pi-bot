@@ -21,14 +21,14 @@ const LLM = "llm";
  * Where an account's secret lives. Never the secret itself: an env var name
  * (`NAME` or `NAME_FILE`), or the credential store row keyed by the instance id.
  */
-export type CredentialRef = { env: string } | { store: true };
+type CredentialRef = { env: string } | { store: true };
 
 /**
  * An extra account of a provider, declared in `MODEL_ACCOUNTS`. The account each
  * provider already has (LLM_* env, the stored setup, `<PROVIDER>_API_KEY`) is not
  * listed here and keeps its plain id.
  */
-export interface ProviderAccount {
+interface ProviderAccount {
   /** Canonical provider: an official pi-ai id or `llm`. */
   provider: string;
   /** Display label, as written. */

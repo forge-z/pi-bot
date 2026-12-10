@@ -48,7 +48,7 @@ export type LookupHost = (
   host: string,
 ) => Promise<Array<{ address: string; family?: number }>>;
 
-export async function lookupPublicHost(host: string) {
+async function lookupPublicHost(host: string) {
   const addresses = await dns.lookup(host.endsWith(".") ? host : `${host}.`, {
     all: true,
   });

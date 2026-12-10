@@ -9,10 +9,10 @@ import {
 } from "./subscription-auth.js";
 
 /** Endpoints that are not chat models, even when the provider lists them. */
-export const NOT_CHAT_MODEL =
+const NOT_CHAT_MODEL =
   /(tts|whisper|transcri|embedding|embed-|aqa|imagen|veo|dall-e|moderation|realtime)/i;
 
-export const CHATGPT_AUTH_META_KEY = (mode = "live") => `chatgpt-auth:${mode}`;
+const CHATGPT_AUTH_META_KEY = (mode = "live") => `chatgpt-auth:${mode}`;
 
 /** Volume equivalent of `LLM_AUTH=chatgpt` (env still wins at runtime). */
 export function writeChatgptAuthMode(store: Store, mode = "live") {
@@ -20,15 +20,6 @@ export function writeChatgptAuthMode(store: Store, mode = "live") {
     "INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     CHATGPT_AUTH_META_KEY(mode),
     "chatgpt",
-  );
-}
-
-export function readChatgptAuthMode(store: Store, mode = "live") {
-  return (
-    store.get<{ value: string }>(
-      "SELECT value FROM meta WHERE key=?",
-      CHATGPT_AUTH_META_KEY(mode),
-    )?.value === "chatgpt"
   );
 }
 

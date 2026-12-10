@@ -19,7 +19,7 @@ import {
 import type { OutboundMedia } from "./outbound.js";
 
 /** Notice for attachments Baileys cannot read (it reads images and voice messages). */
-export const WHATSAPP_ATTACHMENT_UNSUPPORTED =
+const WHATSAPP_ATTACHMENT_UNSUPPORTED =
   "Attachment received, but I can't read this file type on WhatsApp. I can read images and voice messages.";
 
 /** Baileys `DisconnectReason.loggedOut`. The session must be paired again. */

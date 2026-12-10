@@ -78,7 +78,7 @@ export async function subagentToolRefusal(
     );
 }
 
-export interface SubagentHost {
+interface SubagentHost {
   /** Parent conversation id when `id` is a subagent, otherwise null. */
   subagentParent(id: string): Promise<string | null>;
   /** The extensions a new child selects: MCP and, when installed, tool_search. */

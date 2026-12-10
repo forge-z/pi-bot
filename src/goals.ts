@@ -73,7 +73,7 @@ function bounded(value: string, min: number, max: number, label: string) {
   return parsed;
 }
 
-export type GoalCommand =
+type GoalCommand =
   | { action: "help" }
   | { action: "list" }
   | { action: "cancel"; index: number }
@@ -274,7 +274,7 @@ function zoneOffsetMs(timeZone: string, at: number) {
 
 /** Last instant of a calendar day in a zone, in epoch ms; null when that day
  * does not exist (e.g. 31/02). */
-export function goalEndOfDay(
+function goalEndOfDay(
   timeZone: string,
   year: number,
   month: number,
