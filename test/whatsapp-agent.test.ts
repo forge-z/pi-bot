@@ -294,6 +294,32 @@ test("a cursor that cannot be saved stops the channel without acknowledging", as
   });
 });
 
+test("an empty poll leaves state.json alone; a poll with news saves it", async () => {
+  await withDir("pi-wa-agent-idle-", async (dir) => {
+    let next: Response | undefined;
+    const h = setup(dir, (call) =>
+      call.path.startsWith("/updates")
+        ? (next ?? new Response(null, { status: 204 }))
+        : json(200, { success: true }),
+    );
+    const gateway = h.make();
+    try {
+      await gateway.start();
+      // Any write now fails: the temporary file is a directory.
+      const tmp = join(dir, "whatsapp-agent", `state.json.${process.pid}.tmp`);
+      await mkdir(tmp);
+      for (let n = 0; n < 3; n++) assert.equal(await gateway.pollOnce(), 0);
+      assert.equal(gateway.stoppedReason, undefined);
+      await rm(tmp, { recursive: true });
+      next = updates(5, [textMessage("wamid.a", h.seconds(), "hi")]);
+      assert.equal(await gateway.pollOnce(), 0);
+      assert.equal((await readState(dir)).offset, 5);
+    } finally {
+      await gateway.close();
+    }
+  });
+});
+
 test("long text is split at 4096 and only the first part quotes", async () => {
   const flat = "a".repeat(9000);
   const parts = splitAgentText(flat);
@@ -965,6 +991,47 @@ async function quietly<T>(run: () => Promise<T>) {
     if (previous !== undefined) process.env.PI_TEST_WA_AGENT_TOKEN = previous;
   }
 }
+
+test("the booted redactor reads saved credentials once until one changes", async () => {
+  await withDir("pi-wa-agent-redact-", async (dir) => {
+    await quietly(async () => {
+      const run = await bootAgent(dir, async (call) => {
+        if (call.path.startsWith("/updates")) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return new Response(null, { status: 204 });
+        }
+        return json(200, { success: true });
+      });
+      try {
+        const { store, options } = run.booted.app;
+        const redact = options.redact!;
+        let reads = 0;
+        const all = store.all.bind(store);
+        store.all = ((sql: string, ...args: (string | number | null)[]) => {
+          if (sql === "SELECT value FROM credentials") reads++;
+          return all(sql, ...args);
+        }) as typeof store.all;
+        store.run(
+          "INSERT INTO credentials (provider, value) VALUES (?, ?)",
+          "first",
+          "plain-first-credential",
+        );
+        assert.equal(redact("a plain-first-credential"), "a [REDACTED]");
+        assert.equal(redact("b plain-first-credential"), "b [REDACTED]");
+        assert.equal(reads, 1);
+        store.run(
+          "INSERT INTO credentials (provider, value) VALUES (?, ?)",
+          "second",
+          "plain-second-credential",
+        );
+        assert.equal(redact("c plain-second-credential"), "c [REDACTED]");
+        assert.equal(reads, 2);
+      } finally {
+        await run.booted.close();
+      }
+    });
+  });
+});
 
 test("boot dispatch: the gateway saved by setup starts the agent channel with the volume key", async () => {
   const off = { enabled: false };

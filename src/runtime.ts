@@ -654,8 +654,8 @@ export class Runtime {
     return false;
   }
 
+  /** Any running tool, turn, MCP call or monitor; isTurnBusyWithTool is a subset. */
   isTurnBusy(conversationId: string): boolean {
-    if (this.isTurnBusyWithTool(conversationId)) return true;
     if (this.activeToolStarts.has(conversationId)) return true;
     if (this.activeTurnStarts.has(conversationId)) return true;
     const running = this.mcpCalls

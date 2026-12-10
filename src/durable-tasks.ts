@@ -103,6 +103,8 @@ const SHOW_ARTIFACT_READ_BYTES = (SHOW_ARTIFACT_CHARS + 1) * 4;
  * stays until the owner rejects it, which queues it for another attempt.
  */
 export const DURABLE_TASK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** At most one prune pass per hour of the scheduler clock. */
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const PRUNABLE_STATES = ["done", "cancelled"] as const;
 /** Request source of a steer: task input that is not the execution admission. */
 export const DURABLE_TASK_STEER_SOURCE = "task-steer";
@@ -458,6 +460,7 @@ export class DurableTasks {
   private shutdown = new AbortController();
   private settlement?: Promise<void>;
   private activeRun?: { taskId: string; conversation: Conversation };
+  private lastPruneAt?: number;
 
   constructor(
     private store: Store,
@@ -889,10 +892,11 @@ export class DurableTasks {
   }
 
   /**
-   * Prunes first, then claims. The prune is synchronous and never throws, so it
-   * cannot delay or fail the claim; running it ahead of the settlement guard
-   * keeps one long run from postponing retention, and it never holds provider
-   * admission. Returns the prune counts, or undefined when nothing ran.
+   * Prunes first (at most once an hour), then claims. The prune is synchronous
+   * and never throws, so it cannot delay or fail the claim; running it ahead of
+   * the settlement guard keeps one long run from postponing retention, and it
+   * never holds provider admission. Returns the prune counts, or undefined
+   * when no prune ran.
    */
   async tick(): Promise<DurableTaskPruneResult | undefined> {
     if (!this.execution || this.shutdown.signal.aborted) return;
@@ -1033,13 +1037,21 @@ export class DurableTasks {
    * Deletes finished tasks (PRUNABLE_STATES) last updated more than
    * DURABLE_TASK_RETENTION_MS ago: the task's artifact directory first, the row
    * last, so a crash between them leaves an orphan file and never a row naming
-   * a missing file. Each failure is counted and the row kept for the next tick.
+   * a missing file. Each failure is counted and the row kept for the next
+   * pass. Undefined, with nothing read, within PRUNE_INTERVAL_MS of the last.
    */
-  private prune(): DurableTaskPruneResult {
+  private prune(): DurableTaskPruneResult | undefined {
+    const now = this.clock();
+    if (
+      this.lastPruneAt !== undefined &&
+      now - this.lastPruneAt < PRUNE_INTERVAL_MS
+    )
+      return undefined;
+    this.lastPruneAt = now;
     const result = { pruned: 0, skipped: 0, failed: 0 };
     try {
       const states = PRUNABLE_STATES.map((state) => `'${state}'`).join(",");
-      const cutoff = this.clock() - DURABLE_TASK_RETENTION_MS;
+      const cutoff = now - DURABLE_TASK_RETENTION_MS;
       for (const task of this.store.all<DurableTask>(
         `SELECT * FROM durable_tasks WHERE state IN (${states}) AND updatedAt<?`,
         cutoff,

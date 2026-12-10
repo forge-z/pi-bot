@@ -311,6 +311,7 @@ export class Tasks {
   private timer?: ReturnType<typeof setInterval>;
   private closing = false;
   private ticking?: Promise<void>;
+  private recoveredGoalRuns = false;
   private ignoredPrechecks = new Set<string>();
   private memoryConsolidation?: {
     key: string;
@@ -1202,7 +1203,6 @@ export class Tasks {
       await this.goalPass();
       this.watchStaleRuns();
       this.sweepRuns();
-      this.refresh();
     }).finally(() => {
       this.ticking = undefined;
     });
@@ -2146,7 +2146,12 @@ export class Tasks {
     // A volume runs one gateway: Telegram-only goals never fetch while
     // WhatsApp is the active phone gateway.
     if (this.runtime.options?.phoneGateway === "whatsapp") return;
-    this.recoverInterruptedGoalRuns();
+    // Checks run inside the serialized tick and are awaited, so an unsettled
+    // one can only be left by an earlier process: look once per boot.
+    if (!this.recoveredGoalRuns) {
+      this.recoverInterruptedGoalRuns();
+      this.recoveredGoalRuns = true;
+    }
     const now = this.clock();
     const due = store.all<GoalTask>(
       `SELECT t.id,t.conversationId,t.enabled,t.nextRun,t.destinationChat,t.destinationUser,t.destinationBotId,t.destinationMessageThreadId,t.destinationReason,

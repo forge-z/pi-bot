@@ -440,6 +440,43 @@ test("redaction covers API-key environment names and MCP token files", async () 
   }
 });
 
+test("secretRedactor reads saved credentials once until the store changes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-clean-redact-cache-"));
+  const store = new Store(dir);
+  try {
+    store.run(
+      "INSERT INTO credentials (provider, value) VALUES (?, ?)",
+      "openai",
+      "sk-live-firstsecret",
+    );
+    let reads = 0;
+    const redact = secretRedactor(
+      {},
+      [],
+      () => {
+        reads++;
+        return store
+          .all<{ value: string }>("SELECT value FROM credentials")
+          .map((row) => row.value);
+      },
+      () => store.changeToken(),
+    );
+    assert.equal(redact("a sk-live-firstsecret"), "a [REDACTED]");
+    assert.equal(redact("b sk-live-firstsecret"), "b [REDACTED]");
+    assert.equal(reads, 1, "two calls in a row read the credentials once");
+    store.run(
+      "INSERT INTO credentials (provider, value) VALUES (?, ?)",
+      "anthropic",
+      "plain-new-credential",
+    );
+    assert.equal(redact("c plain-new-credential"), "c [REDACTED]");
+    assert.equal(reads, 2);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("secretRedactor tolerates unreadable *_TOKEN_FILE env vars without crashing", () => {
   const redact = secretRedactor({
     UNMOUNTED_TOKEN_FILE: "/nonexistent/pi-bot-audit/missing-secret",

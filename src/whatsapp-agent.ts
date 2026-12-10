@@ -376,6 +376,10 @@ export class WhatsAppAgentGateway implements Channel {
     }
     this.failures = 0;
     this.conflicts = 0;
+    // Seen ids, quotes and the owner change only while handling messages: an
+    // empty answer (204) has nothing to save.
+    if (!batch.messages.length && batch.nextOffset === this.state.offset)
+      return 0;
     for (const message of batch.messages) {
       await this.handle(message);
       if (this.stoppedReason || this.closed) return "stop";

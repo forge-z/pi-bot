@@ -2175,6 +2175,70 @@ test("WhatsApp image and voice follow VISION_MODE and the size caps", async () =
   }
 });
 
+test("seen WhatsApp ids are pruned at most once a minute, by key prefix", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-seen-"));
+  const app = await Runtime.open({
+    dir,
+    mode: "demo",
+    gateway: { catalog: async () => [] },
+  });
+  const prunes: { sql: string; args: (string | number | null)[] }[] = [];
+  const run = app.store.run.bind(app.store);
+  app.store.run = ((sql: string, ...args: (string | number | null)[]) => {
+    if (/DELETE FROM meta.*whatsapp:seen/s.test(sql))
+      prunes.push({ sql, args });
+    return run(sql, ...args);
+  }) as typeof app.store.run;
+  const unsupported = (messageId: string) =>
+    acceptWhatsAppMessage(app, {
+      channel: "whatsapp",
+      chatId: JID,
+      senderId: JID,
+      messageId,
+      text: "unsupported",
+      unsupported: true,
+    });
+  const stale = () =>
+    run(
+      "INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)",
+      "whatsapp:seen:stale",
+      String(Date.now() - 8 * 24 * 60 * 60 * 1000),
+    );
+  const hasStale = () =>
+    Boolean(
+      app.store.get("SELECT 1 FROM meta WHERE key=?", "whatsapp:seen:stale"),
+    );
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    stale();
+    await unsupported("seen-1");
+    assert.equal(prunes.length, 1);
+    assert.equal(hasStale(), false);
+    stale();
+    await unsupported("seen-2");
+    await unsupported("seen-3");
+    assert.equal(prunes.length, 1, "one prune per minute");
+    assert.equal(hasStale(), true, "kept until the next minute");
+    t.mock.timers.tick(60_000);
+    await unsupported("seen-4");
+    assert.equal(prunes.length, 2);
+    assert.equal(hasStale(), false);
+    const plan = app.store.db
+      .prepare(`EXPLAIN QUERY PLAN ${prunes[0]!.sql}`)
+      .all(...prunes[0]!.args)
+      .map((row) => String(row.detail));
+    assert.ok(
+      plan.some((line) => /USING (?:COVERING )?INDEX/.test(line)),
+      plan.join("; "),
+    );
+    assert.ok(!plan.some((line) => /^SCAN meta\b/.test(line)), plan.join("; "));
+  } finally {
+    t.mock.timers.reset();
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("an inbound WhatsApp message is answered on the same channel", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-wa-turn-"));
   const app = await Runtime.open({
@@ -2188,6 +2252,12 @@ test("an inbound WhatsApp message is answered on the same channel", async () => 
     return { messageId: "reply-1" };
   });
   try {
+    // Swept on the first message: the sweep runs at most once a minute.
+    app.store.run(
+      "INSERT INTO meta(key,value) VALUES (?,?)",
+      "whatsapp:seen:stale",
+      String(Date.now() - 8 * 24 * 60 * 60 * 1000),
+    );
     await acceptWhatsAppMessage(app, {
       channel: "whatsapp",
       chatId: JID,
@@ -2205,11 +2275,6 @@ test("an inbound WhatsApp message is answered on the same channel", async () => 
       bound.conversationId,
     );
     assert.equal(request?.source, "whatsapp");
-    app.store.run(
-      "INSERT INTO meta(key,value) VALUES (?,?)",
-      "whatsapp:seen:stale",
-      String(Date.now() - 8 * 24 * 60 * 60 * 1000),
-    );
     await acceptWhatsAppMessage(app, {
       channel: "whatsapp",
       chatId: JID,
