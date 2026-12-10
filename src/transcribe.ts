@@ -35,6 +35,17 @@ function requestInit(
   return { method: "POST", headers, body, ...(signal ? { signal } : {}) };
 }
 
+function audioFilename(mimeType: string) {
+  const base = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (base === "audio/ogg" || base === "audio/opus") return "voice.ogg";
+  if (base === "audio/mp4" || base === "audio/m4a" || base === "audio/x-m4a")
+    return "voice.m4a";
+  if (base === "audio/mpeg" || base === "audio/mp3") return "voice.mp3";
+  if (base === "audio/wav" || base === "audio/x-wav") return "voice.wav";
+  if (base === "audio/webm") return "voice.webm";
+  return "voice.bin";
+}
+
 /** `POST {base}/audio/transcriptions`: OpenAI, Groq, Mistral and xAI share this shape. */
 async function openai(
   doFetch: typeof fetch,
@@ -43,12 +54,12 @@ async function openai(
   signal?: AbortSignal,
 ) {
   const form = new FormData();
-  // The filename carries the real extension: providers sniff it, and Telegram always
-  // sends Opus voice notes inside an OGG container.
+  // The filename carries the real extension: providers sniff it, and Telegram/WhatsApp
+  // send voice notes inside OGG/Opus or MP4 containers.
   form.set(
     "file",
     new Blob([new Uint8Array(audio.data)], { type: audio.mimeType }),
-    audio.mimeType === "audio/ogg" ? "voice.ogg" : "voice.bin",
+    audioFilename(audio.mimeType),
   );
   form.set("model", config.modelId);
   form.set("response_format", "json");

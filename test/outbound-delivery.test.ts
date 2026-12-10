@@ -10,6 +10,7 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai/providers/faux";
 import { bindChannelChat } from "../src/channel.js";
+import { McpGateway, mcpToolName } from "../src/mcp.js";
 import { Runtime } from "../src/runtime.js";
 import { configureTelegram } from "../src/telegram-polling.js";
 
@@ -165,6 +166,96 @@ test("a WhatsApp conversation queues the attachment on WhatsApp", async () => {
     assert.match(String(withMedia[0]?.media), /platform\.r2\.fish\.audio/);
   } finally {
     await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an MCP tool returning multiple media attachments queues every attachment", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-outbound-multi-"));
+  const gateway = new McpGateway([
+    { name: "media", url: "https://example.test/mcp" },
+  ]);
+  gateway.connectionBinding = async () => "binding";
+  gateway.catalog = async () => [
+    {
+      server: "media",
+      mode: "direct",
+      tools: [
+        {
+          name: "export_pair",
+          operation: "direct",
+          inputSchema: { type: "object" },
+        },
+      ],
+    },
+  ];
+  gateway.callDirect = async () => ({
+    content: [
+      {
+        type: "resource",
+        resource: {
+          uri: "https://example.test/first.pdf",
+          mimeType: "application/pdf",
+          blob: Buffer.from("%PDF-first").toString("base64"),
+        },
+      },
+      {
+        type: "resource",
+        resource: {
+          uri: "https://example.test/second.pdf",
+          mimeType: "application/pdf",
+          blob: Buffer.from("%PDF-second").toString("base64"),
+        },
+      },
+    ],
+  });
+  const faux = fauxProvider({
+    models: [{ id: "faux-1", reasoning: true }],
+  });
+  faux.setResponses([
+    fauxAssistantMessage(
+      {
+        type: "toolCall",
+        id: "pair-1",
+        name: mcpToolName("media", "export_pair"),
+        arguments: {},
+      },
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage("Both files sent."),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const app = await Runtime.open({
+    dir,
+    models,
+    gateway,
+    initialize: (store) => configureTelegram(store, config, { id: 123 }),
+  });
+  try {
+    const conversationId = await app.telegramChats.ensure({
+      chat: "-100123",
+      user: "42",
+      messageThreadId: 11,
+    });
+    await app.admit(conversationId, "tg:multi", "export both", {
+      source: "telegram",
+      chat: "-100123",
+      user: "42",
+      messageThreadId: 11,
+    });
+    await (await app.conversation(conversationId)).waitForIdle(context);
+    const mediaItems = app.store
+      .all<{ media: string | null }>(
+        "SELECT media FROM deliveries WHERE media IS NOT NULL ORDER BY rowid",
+      )
+      .flatMap((row) => JSON.parse(row.media!) as Array<{ url?: string }>);
+    assert.equal(mediaItems.length, 2);
+    assert.match(String(mediaItems[0]?.url), /first\.pdf/);
+    assert.match(String(mediaItems[1]?.url), /second\.pdf/);
+  } finally {
+    await app.close();
+    await gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

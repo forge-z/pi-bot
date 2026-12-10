@@ -1870,3 +1870,15 @@ test("only one scheduled run dispatches per conversation at a time", async () =>
     await f.close();
   }
 });
+
+test("public task shape strips goalEndAt along with the other goal columns", async () => {
+  const f = await fixture();
+  try {
+    const created = await f.tasks.create(cron);
+    assert.equal("goalEndAt" in created, false);
+    const listed = f.tasks.list()[0]!;
+    assert.equal("goalEndAt" in listed, false);
+  } finally {
+    await f.close();
+  }
+});

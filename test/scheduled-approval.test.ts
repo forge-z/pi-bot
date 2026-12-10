@@ -69,6 +69,7 @@ async function runTurn(options: {
     return { content: [], structuredContent: options.result.body };
   }) as unknown as typeof gateway.callDirect;
   const faux = fauxProvider();
+  let callbackError: unknown;
   faux.setResponses([
     fauxAssistantMessage(
       {
@@ -80,11 +81,15 @@ async function runTurn(options: {
       { stopReason: "toolUse" },
     ),
     (transcript) => {
-      const result = transcript.messages
-        .filter((message) => message.role === "toolResult")
-        .at(-1);
-      assert.ok(result && result.role === "toolResult");
-      options.checkResult(result);
+      try {
+        const result = transcript.messages
+          .filter((message) => message.role === "toolResult")
+          .at(-1);
+        assert.ok(result && result.role === "toolResult");
+        options.checkResult(result);
+      } catch (error) {
+        callbackError = error;
+      }
       return fauxAssistantMessage("done");
     },
   ]);
@@ -110,6 +115,7 @@ async function runTurn(options: {
       await app.submit(conversationId, "turn", "Faça a ação", "web");
     }
     await (await app.conversation(conversationId)).waitForIdle(context);
+    if (callbackError) throw callbackError;
     return { app, gateway, dir, calls, tools, conversationId };
   } catch (error) {
     await app?.close();

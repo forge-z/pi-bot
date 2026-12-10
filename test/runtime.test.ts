@@ -510,3 +510,30 @@ test("persisted in-flight actions and deliveries become uncertain, owner lock re
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("turn failure warning includes HTTP status extracted from provider detail", async (t) => {
+  const dir = await temp();
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  });
+  const { models } = model([
+    fauxAssistantMessage("", {
+      stopReason: "error",
+      errorMessage: "400 Bad Request",
+    }),
+  ]);
+  const app = await Runtime.open({ dir, gateway, models });
+  try {
+    const id = await app.create();
+    await app.submit(id, "err-400", "hello", "web");
+    await wait(app, id);
+    assert.ok(
+      warnings.some((line) => line.includes("(HTTP 400)")),
+      `Expected (HTTP 400) in warnings: ${JSON.stringify(warnings)}`,
+    );
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

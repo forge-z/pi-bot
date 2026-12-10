@@ -452,7 +452,7 @@ export async function handleCronMenu(
   if (action.action === "run") {
     // Running a schedule is asynchronous, so it happens before the synchronous savepoint
     // block; the freshness checks below still guard the menu.
-    const menu = read(app, action.id, data.owner, action.version);
+    menu = read(app, action.id, data.owner, action.version);
     app.commands.authorize(menu.conversationId, {
       source: "telegram",
       ...menu.owner,
@@ -631,12 +631,15 @@ export function acceptCronReply(
         throw new TaskError(
           "Provide a title, schedule, timezone, and instruction (up to 12000 characters). Use /crons to start over.",
         );
+      const cleanTitle = title.trim();
+      const cleanSchedule = schedule.trim();
+      const cleanTimezone = timezone.trim();
       menu.draft.value = {
-        title: title.trim(),
-        schedule: schedule.trim(),
-        timezone: timezone.trim(),
+        title: cleanTitle,
+        schedule: cleanSchedule,
+        timezone: cleanTimezone,
         prompt,
-        kind: /^\d{4}-\d{2}-\d{2}T/.test(schedule) ? "once" : "cron",
+        kind: /^\d{4}-\d{2}-\d{2}T/.test(cleanSchedule) ? "once" : "cron",
       };
       menu.version++;
       menu.draft.previewPrefix = `telegram:cron-new-preview:${updateId}`;
@@ -645,7 +648,7 @@ export function acceptCronReply(
         app,
         menu.draft.previewPrefix,
         menu,
-        `Confirm this schedule in this topic?\nTitle: ${title}\nSchedule: ${schedule}\nTimezone: ${timezone}\n\n${prompt}\n\nThe original destination will be kept.`,
+        `Confirm this schedule in this topic?\nTitle: ${cleanTitle}\nSchedule: ${cleanSchedule}\nTimezone: ${cleanTimezone}\n\n${prompt}\n\nThe original destination will be kept.`,
         {
           inline_keyboard: [
             [

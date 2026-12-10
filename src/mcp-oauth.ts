@@ -1017,7 +1017,10 @@ export async function promptMcpOauthLogin(
     existing,
     fetchImpl,
   });
-  const pending = existing
+  const keepExisting =
+    existing &&
+    (!profile.executor || executorCredentialUrl(existing) === profile.resource);
+  const pending = keepExisting
     ? { ...existing, ...started.credential }
     : started.credential;
   io.save(pending);

@@ -282,9 +282,10 @@ function publicTask(row: TaskRow): Task {
     goalEvidence: _evidence,
     goalAttempts: _attempts,
     goalMaxAttempts: _max,
+    goalEndAt: _endAt,
     ...task
   } = row;
-  void [_deleted, _state, _evidence, _attempts, _max];
+  void [_deleted, _state, _evidence, _attempts, _max, _endAt];
   return { ...task, enabled: Boolean(row.enabled) };
 }
 function goalLabel(entry: Pick<GoalEntry, "pr" | "prompt">) {

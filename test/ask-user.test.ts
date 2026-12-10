@@ -479,3 +479,26 @@ test("an approval-card callback stays on the pi: path", async () => {
     await f.close();
   }
 });
+
+test("a failed ask_user admission leaves the Telegram keyboard intact for retry", async () => {
+  const f = await askFixture([askTurn()]);
+  try {
+    await f.send("need a decision");
+    await f.settle();
+    const card = f.views.find((view) => view.text.includes(question))!;
+    const data = card.markup!.inline_keyboard[0][0].callback_data!;
+    const originalAdmit = f.app.admit.bind(f.app);
+    f.app.admit = async () => {
+      throw new Error("conversation busy");
+    };
+    await f.click(data, card.id);
+    assert.equal(f.answers.at(-1), "This question is no longer active.");
+    const mutated = f.views.find(
+      (view) => view.id === card.id && view.text.includes("Answer: Approve"),
+    );
+    assert.equal(mutated, undefined);
+    f.app.admit = originalAdmit;
+  } finally {
+    await f.close();
+  }
+});

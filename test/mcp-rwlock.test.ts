@@ -228,3 +228,32 @@ test("cancelamento antes do envio continua McpNotSentError", async () => {
     await mock.close();
   }
 });
+
+test("onDispatch failure throws McpNotSentError without retrying read-only calls", async () => {
+  const mock = await fixture();
+  const mcp = gateway(mock.url);
+  try {
+    await mcp.discover("mock");
+    let dispatchAttempts = 0;
+    await assert.rejects(
+      mcp.callDirect(
+        "mock",
+        "search",
+        {},
+        {
+          readOnly: true,
+          onDispatch: () => {
+            dispatchAttempts += 1;
+            throw new Error("sqlite busy");
+          },
+        },
+      ),
+      McpNotSentError,
+    );
+    assert.equal(dispatchAttempts, 1);
+    assert.equal(mock.writes, 0);
+  } finally {
+    await mcp.close();
+    await mock.close();
+  }
+});

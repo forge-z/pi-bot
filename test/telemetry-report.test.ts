@@ -351,3 +351,31 @@ test("commandTelemetry returns the exact invalid-format message", () => {
     "Invalid format. Use /telemetry [hours], with a whole number from 1 to 168. Example: /telemetry 24.",
   );
 });
+
+test("readTurnRecords includes today when a sub-24h window crosses midnight", async (t) => {
+  const dir = await tempDir();
+  const now = new Date(2026, 11, 10, 10, 0, 0).getTime();
+  const yesterday = new Date(2026, 11, 9, 23, 0, 0);
+  const today = new Date(2026, 11, 10, 9, 0, 0);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  try {
+    await mkdir(join(dir, "telemetry"), { recursive: true });
+    await writeFile(
+      join(dir, "telemetry", telemetryFileName(yesterday)),
+      `${JSON.stringify({ ...turnRecord({ turn: "yesterday-turn" }), at: yesterday.getTime() })}\n`,
+      "utf8",
+    );
+    await writeFile(
+      join(dir, "telemetry", telemetryFileName(today)),
+      `${JSON.stringify({ ...turnRecord({ turn: "today-turn" }), at: today.getTime() })}\n`,
+      "utf8",
+    );
+    const records = readTurnRecords(dir, now - 12 * 3_600_000);
+    assert.deepEqual(
+      records.map((r) => r.turn),
+      ["yesterday-turn", "today-turn"],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

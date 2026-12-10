@@ -84,6 +84,7 @@ test("eight identical Executor calls stop after five", async () => {
   }) as unknown as typeof gateway.callDirect;
   const faux = fauxProvider();
   const target = "tools.tinyfish.search.root.search";
+  let callbackError: unknown;
   faux.setResponses([
     ...Array.from({ length: 8 }, (_, index) =>
       fauxAssistantMessage(
@@ -100,16 +101,20 @@ test("eight identical Executor calls stop after five", async () => {
       ),
     ),
     (transcript) => {
-      const results = transcript.messages.filter(
-        (message) => message.role === "toolResult",
-      );
-      assert.equal(results.length, 8);
-      for (const result of results.slice(0, 5))
-        assert.equal(result.isError, false);
-      for (const result of results.slice(5)) {
-        assert.equal(result.isError, true);
-        assert.match(JSON.stringify(result), /Change approach/);
-        assert.match(JSON.stringify(result), /search\.root\.search/);
+      try {
+        const results = transcript.messages.filter(
+          (message) => message.role === "toolResult",
+        );
+        assert.equal(results.length, 8);
+        for (const result of results.slice(0, 5))
+          assert.equal(result.isError, false);
+        for (const result of results.slice(5)) {
+          assert.equal(result.isError, true);
+          assert.match(JSON.stringify(result), /Change approach/);
+          assert.match(JSON.stringify(result), /search\.root\.search/);
+        }
+      } catch (error) {
+        callbackError = error;
       }
       return fauxAssistantMessage("fim");
     },
@@ -121,6 +126,7 @@ test("eight identical Executor calls stop after five", async () => {
     const id = await app.create();
     await app.submit(id, "loop-exec", "busca de novo", "web");
     await (await app.conversation(id)).waitForIdle(BACKGROUND_CONTEXT);
+    if (callbackError) throw callbackError;
     assert.equal(dispatched, 5);
   } finally {
     await app.close();
@@ -140,6 +146,7 @@ test("runtime refuses the sixth identical tool call in one turn", async () => {
   const { Runtime } = await import("../src/runtime.js");
   const dir = await mkdtemp(join(tmpdir(), "pi-loop-guard-"));
   const faux = fauxProvider();
+  let callbackError: unknown;
   faux.setResponses([
     ...Array.from({ length: 6 }, (_, index) =>
       fauxAssistantMessage(
@@ -153,17 +160,21 @@ test("runtime refuses the sixth identical tool call in one turn", async () => {
       ),
     ),
     (transcript) => {
-      const results = transcript.messages.filter(
-        (message) => message.role === "toolResult",
-      );
-      assert.equal(results.length, 6);
-      assert.equal(results[4].isError, false);
-      assert.equal(results[5].isError, true);
-      assert.match(JSON.stringify(results[5]), /Change approach/);
-      assert.match(
-        JSON.stringify(results[5]),
-        /Never poll that work in a loop/,
-      );
+      try {
+        const results = transcript.messages.filter(
+          (message) => message.role === "toolResult",
+        );
+        assert.equal(results.length, 6);
+        assert.equal(results[4].isError, false);
+        assert.equal(results[5].isError, true);
+        assert.match(JSON.stringify(results[5]), /Change approach/);
+        assert.match(
+          JSON.stringify(results[5]),
+          /Never poll that work in a loop/,
+        );
+      } catch (error) {
+        callbackError = error;
+      }
       return fauxAssistantMessage("fim");
     },
   ]);
@@ -179,6 +190,7 @@ test("runtime refuses the sixth identical tool call in one turn", async () => {
     const id = await app.create();
     await app.submit(id, "loop", "liste a agenda", "web");
     await (await app.conversation(id)).waitForIdle(BACKGROUND_CONTEXT);
+    if (callbackError) throw callbackError;
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });

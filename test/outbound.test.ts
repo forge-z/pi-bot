@@ -280,3 +280,19 @@ test("the model can ask for a file, and only a public URL is accepted", () => {
     assert.throws(() => attachmentMedia({ url }), /public HTTP\(S\) URL/);
   }
 });
+
+test("outboundMedia resource fallback filename matches its resolved media kind", () => {
+  const audio = outboundMedia({
+    type: "resource",
+    resource: { mimeType: "audio/mpeg", blob: mp3 },
+  });
+  assert.equal(audio?.kind, "audio");
+  assert.equal(audio?.filename, "attachment.mp3");
+
+  const photo = outboundMedia({
+    type: "resource",
+    resource: { mimeType: "image/png", blob: png },
+  });
+  assert.equal(photo?.kind, "photo");
+  assert.equal(photo?.filename, "attachment.jpg");
+});

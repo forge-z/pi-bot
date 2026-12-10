@@ -285,6 +285,72 @@ test("transcribeAudio speaks both request shapes and rejects an empty answer", a
   );
 });
 
+test("transcribeAudio picks matching extensions for parameterized OGG and MP4 audio", async () => {
+  const names: string[] = [];
+  const doFetch = (async (_url: string, init: RequestInit) => {
+    names.push(((init.body as FormData).get("file") as File).name);
+    return new Response(JSON.stringify({ text: "ok" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  const config = {
+    modelId: "whisper-1",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey: "k",
+    api: "openai" as const,
+    language: "",
+  };
+  await transcribeAudio(
+    config,
+    { data: new Uint8Array([1]), mimeType: "audio/ogg; codecs=opus" },
+    { fetch: doFetch },
+  );
+  await transcribeAudio(
+    config,
+    { data: new Uint8Array([1]), mimeType: "audio/mp4" },
+    { fetch: doFetch },
+  );
+  assert.deepEqual(names, ["voice.ogg", "voice.m4a"]);
+});
+
+test("describeImage enforces options.timeoutMs", async () => {
+  let receivedSignal: AbortSignal | undefined;
+  const doFetch = (async (_url: string, init: RequestInit) => {
+    receivedSignal = init.signal ?? undefined;
+    return await new Promise<Response>((resolve, reject) => {
+      const fallback = setTimeout(
+        () =>
+          resolve(
+            new Response(
+              JSON.stringify({
+                choices: [{ message: { content: "too late" } }],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          ),
+        200,
+      );
+      init.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(fallback);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    });
+  }) as unknown as typeof fetch;
+  await assert.rejects(() =>
+    describeImage(
+      { modelId: "m", baseUrl: "https://v.example/v1", apiKey: "k" },
+      { data: "abc", mimeType: "image/jpeg" },
+      { fetch: doFetch, timeoutMs: 25 },
+    ),
+  );
+  assert.equal(receivedSignal?.aborted, true);
+});
+
 test("probeImageSupport separates a missing modality from an outage", async () => {
   const config = {
     modelId: "m",

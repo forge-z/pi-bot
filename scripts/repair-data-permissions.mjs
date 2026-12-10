@@ -15,6 +15,10 @@ const files = [
   "app.sqlite-journal",
   "app.sqlite-shm",
   "app.sqlite-wal",
+  "durable.sqlite",
+  "durable.sqlite-journal",
+  "durable.sqlite-shm",
+  "durable.sqlite-wal",
 ];
 const uid = 1000;
 const gid = 1000;

@@ -437,3 +437,14 @@ test("redaction covers API-key environment names and MCP token files", async () 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("secretRedactor tolerates unreadable *_TOKEN_FILE env vars without crashing", () => {
+  const redact = secretRedactor({
+    UNMOUNTED_TOKEN_FILE: "/nonexistent/pi-bot-audit/missing-secret",
+    VALID_API_KEY: "synthetic-valid-secret",
+  });
+  assert.equal(
+    redact("leak synthetic-valid-secret end"),
+    "leak [REDACTED] end",
+  );
+});

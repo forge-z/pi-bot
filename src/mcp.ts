@@ -668,17 +668,22 @@ class ServerRwLock {
         this.drain();
       };
 
+      let onAbort: (() => void) | undefined;
       const waiter: LockWaiter = {
         mode,
-        grant: () => resolve(release),
+        grant: () => {
+          if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+          waiter.cancelled = true;
+          resolve(release);
+        },
         reject,
         signal,
         cancelled: false,
       };
 
       if (signal) {
-        const onAbort = () => {
-          signal.removeEventListener("abort", onAbort);
+        onAbort = () => {
+          signal.removeEventListener("abort", onAbort!);
           if (waiter.cancelled) return;
           waiter.cancelled = true;
           const idx = this.queue.indexOf(waiter);
@@ -1043,7 +1048,6 @@ export class McpGateway implements ToolGateway {
       const deadlineTimer = setTimeout(() => deadline.abort(), timeout);
       let sent = false;
       try {
-        sent = true;
         // A session can still end after the probe or a trusted hop. Once
         // callTool starts, a mutation is not replayed: the outcome is unknown.
         const result = await this.withLock(
@@ -1057,6 +1061,7 @@ export class McpGateway implements ToolGateway {
                 `${safeError(error).message} No tool call was sent.`,
               );
             }
+            sent = true;
             return await client.callTool(
               { name: tool, arguments: args },
               undefined,
@@ -1124,6 +1129,7 @@ export class McpGateway implements ToolGateway {
           options.readOnly === true &&
           !timedOut &&
           !sessionLost &&
+          !(error instanceof McpNotSentError) &&
           retryableReadDrop(error) &&
           attempt < TRANSIENT_RETRIES &&
           !options.signal?.aborted
@@ -1131,7 +1137,9 @@ export class McpGateway implements ToolGateway {
           console.warn(
             `Pi-Agent: MCP read ${server}/${tool} hit a transport error; retrying.`,
           );
-          await this.releaseSession(server);
+          await this.withLock(server, "exclusive", async () => {
+            await this.discard(server, client);
+          });
           await retryPause(attempt);
           continue;
         }

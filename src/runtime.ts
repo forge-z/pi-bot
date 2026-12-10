@@ -2180,7 +2180,7 @@ export class Runtime {
                   // approval. A server with its own list still refuses a non-read
                   // before send when a scheduled run cannot wait.
                   const refusal = executorDecidesApproval(
-                    loadHarnessConfig(),
+                    loadHarnessConfig(this.options.env ?? process.env),
                     server.server,
                   )
                     ? null
@@ -2283,6 +2283,7 @@ export class Runtime {
                         };
                     }
                   }
+                  const queuedMedia: OutboundMedia[] = [];
                   const content = result.content.map((item) => {
                     // A file the tool produced goes to the chat instead of the prompt:
                     // the model reads one line, not 40 KB of base64. The Executor reports
@@ -2298,11 +2299,7 @@ export class Runtime {
                         text: SUBAGENT_MEDIA_OMITTED,
                       };
                     if (media) {
-                      this.queueOutbound(
-                        String(api.conversationId),
-                        [media],
-                        api.callId,
-                      );
+                      queuedMedia.push(media);
                       return {
                         type: "text" as const,
                         text: describeMedia(media),
@@ -2323,6 +2320,12 @@ export class Runtime {
                       ? item
                       : { type: "text" as const, text: JSON.stringify(item) };
                   });
+                  if (queuedMedia.length)
+                    this.queueOutbound(
+                      String(api.conversationId),
+                      queuedMedia,
+                      api.callId,
+                    );
                   if (result.structuredContent)
                     content.push({
                       type: "text",
@@ -3971,7 +3974,9 @@ export class Runtime {
           const category = settleFailureCategory(settled);
           // The chat gets the category only. The operator log gets the category and the
           // provider's HTTP status - never the body, which can carry the request.
-          const status = /^(\d{3})\b/.exec(settleFailureReason(settled))?.[1];
+          const detail =
+            typeof settled.detail === "string" ? settled.detail.trim() : "";
+          const status = /^(\d{3})\b/.exec(detail)?.[1];
           console.warn(
             `Turn ended without a reply: ${category}${status ? ` (HTTP ${status})` : ""}.`,
           );

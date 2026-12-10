@@ -881,3 +881,43 @@ test("discovery rejects a resource or issuer that does not match the request", a
     /MCP sign-in could not start/,
   );
 });
+
+test("promptMcpOauthLogin does not retain stale tokens when switching to a new Executor URL", async () => {
+  const newUrl = "https://mcp.executor.sh/mcp?connection=conn_new";
+  const saved: McpOauthCredential[] = [];
+  const existing = credential({
+    access: "old-access-token",
+    refresh: "old-refresh-token",
+    expires: NOW + 60_000,
+    executorUrl: "https://mcp.executor.sh/mcp?connection=conn_old",
+    connectionId: "conn_old",
+    organizationId: "org_old",
+    grantBinding: "old-binding",
+  });
+  let askCount = 0;
+  await assert.rejects(
+    () =>
+      promptMcpOauthLogin(
+        {
+          ...EXECUTOR_OAUTH_PROFILE,
+          resource: newUrl,
+        },
+        {
+          ask: async () => {
+            askCount += 1;
+            return askCount === 1 ? "login" : "not-a-valid-callback";
+          },
+          log: () => {},
+          save: (cred) => saved.push(cred),
+        },
+        existing,
+        executorFetch(scopedGrant, newUrl),
+      ),
+    /callback|URL/i,
+  );
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0]!.executorUrl, newUrl);
+  assert.equal(saved[0]!.access, undefined);
+  assert.equal(saved[0]!.refresh, undefined);
+  assert.equal(saved[0]!.connectionId, undefined);
+});

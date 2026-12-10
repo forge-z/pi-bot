@@ -66,7 +66,7 @@ fi
 
 section "Effective container environment variables (masked)"
 if [[ -n "${CID:-}" ]]; then
-  docker exec "$CID" sh -c 'for k in TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_USERS TELEGRAM_ALLOWED_CHATS LLM_API_KEY LLM_BASE_URL EXECUTOR_TOKEN EXECUTOR_MCP_URL; do v="${!k-}"; if [ -z "$v" ]; then echo "$k=VAZIO"; elif printf "%s" "$v" | grep -qi replace_with; then echo "$k=PLACEHOLDER"; else echo "$k=definido"; fi; done' 2>/dev/null || true
+  docker exec "$CID" bash -c 'for k in TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_USERS TELEGRAM_ALLOWED_CHATS LLM_API_KEY LLM_BASE_URL EXECUTOR_TOKEN EXECUTOR_MCP_URL; do v="${!k-}"; if [ -z "$v" ]; then echo "$k=VAZIO"; elif printf "%s" "$v" | grep -qi replace_with; then echo "$k=PLACEHOLDER"; else echo "$k=definido"; fi; done' 2>/dev/null || true
 fi
 
 section "Quick tips"

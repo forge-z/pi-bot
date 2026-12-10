@@ -155,8 +155,10 @@ function searchRequest(
     ? new Date(now() - filter.days * 86_400_000).toISOString()
     : undefined;
   const afterDate = date?.slice(0, 10);
-  const sites =
+  const rawSites =
     includeDomains?.map((domain) => `site:${domain}`).join(" OR ") ?? "";
+  const sites =
+    includeDomains && includeDomains.length > 1 ? `(${rawSites})` : rawSites;
   switch (provider) {
     case "brave":
       return new URLSearchParams({
@@ -475,9 +477,10 @@ export function createWebTools(
     now: Date.now,
     ...requestOptions,
   };
-  const redact = (text: string) => {
+  const redactVariants = (() => {
     const variants = new Set<string>();
     for (const key of Object.values(keys)) {
+      if (!key) continue;
       variants.add(key);
       variants.add(JSON.stringify(key).slice(1, -1));
       try {
@@ -486,9 +489,10 @@ export function createWebTools(
         // Malformed Unicode cannot be URL-encoded.
       }
     }
-    for (const value of [...variants]
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length))
+    return [...variants].filter(Boolean).sort((a, b) => b.length - a.length);
+  })();
+  const redact = (text: string) => {
+    for (const value of redactVariants)
       text = text.replaceAll(value, "[redacted]");
     return text;
   };

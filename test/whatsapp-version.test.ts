@@ -4,15 +4,30 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test, type TestContext } from "node:test";
-import { WhatsAppGateway, type WaSocket } from "../src/whatsapp.js";
+import {
+  WhatsAppGateway,
+  type WaConnectionUpdate,
+  type WaSocket,
+} from "../src/whatsapp.js";
 
 const socketOptions: Array<{ version?: [number, number, number] }> = [];
+const socketListeners: Array<(update: WaConnectionUpdate) => void> = [];
 
 export function makeWASocket(
   options: (typeof socketOptions)[number],
 ): WaSocket {
   socketOptions.push(options);
-  return { ev: { on() {} }, sendMessage: async () => undefined };
+  let onConnection: ((update: WaConnectionUpdate) => void) | undefined;
+  socketListeners.push((update) => onConnection?.(update));
+  return {
+    ev: {
+      on(event: string, listener: unknown) {
+        if (event === "connection.update")
+          onConnection = listener as (update: WaConnectionUpdate) => void;
+      },
+    },
+    sendMessage: async () => undefined,
+  };
 }
 
 export async function useMultiFileAuthState() {
@@ -37,6 +52,7 @@ const hooks = registerHooks({
 after(() => hooks.deregister());
 beforeEach(() => {
   socketOptions.length = 0;
+  socketListeners.length = 0;
 });
 
 type FetchVersion = () => Promise<{
@@ -47,6 +63,7 @@ type FetchVersion = () => Promise<{
 async function createGateway(
   t: TestContext,
   fetchBaileysVersion: FetchVersion,
+  extra: Partial<ConstructorParameters<typeof WhatsAppGateway>[0]> = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "pi-wa-version-"));
   const options = {
@@ -54,6 +71,7 @@ async function createGateway(
     allowed: [],
     onMessage: async () => {},
     fetchBaileysVersion,
+    ...extra,
   };
   const gateway = new WhatsAppGateway(options);
   t.after(async () => {
@@ -159,4 +177,42 @@ test("uses the embedded version after five seconds and warns once", async (t) =>
     [[fallbackWarning]],
   );
   assert.equal(fetchVersion.mock.callCount(), 1);
+});
+
+test("an early 405 refusal invalidates the cached WhatsApp Web version before reconnect", async (t) => {
+  const error = t.mock.method(console, "error", () => {});
+  const scheduled: Array<() => void> = [];
+  let calls = 0;
+  const fetchVersion = t.mock.fn<FetchVersion>(async () => {
+    calls += 1;
+    return { version: [2, 3000, 1000 + calls], isLatest: true };
+  });
+  const gateway = await createGateway(t, fetchVersion, {
+    schedule: (run) => scheduled.push(run),
+  });
+  await gateway.start();
+  assert.deepEqual(socketOptions.at(-1)?.version, [2, 3000, 1001]);
+
+  socketListeners.at(-1)?.({
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 405 } } },
+  });
+  await Promise.resolve();
+  assert.equal(scheduled.length, 1);
+  assert.equal(error.mock.callCount(), 1);
+
+  scheduled.shift()?.();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fetchVersion.mock.callCount(), 2);
+  assert.deepEqual(socketOptions.at(-1)?.version, [2, 3000, 1002]);
+
+  // A consecutive 405 before any QR/open must not hammer the version fetcher.
+  socketListeners.at(-1)?.({
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 405 } } },
+  });
+  await Promise.resolve();
+  scheduled.shift()?.();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fetchVersion.mock.callCount(), 2);
 });

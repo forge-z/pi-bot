@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { McpGateway, mcpToolName } from "../src/mcp.js";
 import { Runtime } from "../src/runtime.js";
+import { receiptFooter } from "../src/turn-receipts.js";
 import type { TelegramApi } from "../src/telegram-api.js";
 import { configureTelegram, TelegramPolling } from "../src/telegram-polling.js";
 import { acceptWhatsAppMessage } from "../src/whatsapp-inbound.js";
@@ -246,4 +247,16 @@ test("WhatsApp attaches the opt-in footer and can read the same receipt after re
     await app.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("receiptFooter prefixes non-null USD cost with a dollar sign", () => {
+  const footer = receiptFooter({
+    tools: [],
+    approvals: { requested: 0, remembered: 0 },
+    searches: 0,
+    inputTokens: 100,
+    outputTokens: 20,
+    usd: 0.0042,
+  });
+  assert.match(footer, /\$0\.0042/);
 });

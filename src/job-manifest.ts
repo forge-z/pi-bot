@@ -139,12 +139,14 @@ export function jobState(manifest: JobManifest, value: unknown): JobState {
     .toUpperCase()
     .replace(/[\s-]+/g, "_");
   if (!status) return "unknown";
-  for (const [state, words] of Object.entries({
-    ...DEFAULT_STATES,
-    ...manifest.observe.states,
-  }) as [Exclude<JobState, "unknown">, string[]][])
-    if ((words ?? []).some((word) => word.toUpperCase() === status))
+  for (const [state, defaults] of Object.entries(DEFAULT_STATES) as [
+    Exclude<JobState, "unknown">,
+    string[],
+  ][]) {
+    const extra = manifest.observe.states?.[state] ?? [];
+    if ([...defaults, ...extra].some((word) => word.toUpperCase() === status))
       return state;
+  }
   return "unknown";
 }
 

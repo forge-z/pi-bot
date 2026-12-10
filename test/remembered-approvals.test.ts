@@ -9,6 +9,7 @@ import { commandApprovals, commandRevoke } from "../src/commands.js";
 import { McpGateway } from "../src/mcp.js";
 import {
   approvalResource,
+  formatRememberedApprovals,
   rememberableToolName,
 } from "../src/remembered-approvals.js";
 import { Runtime } from "../src/runtime.js";
@@ -256,4 +257,20 @@ test("the resource is the named target only, in a stable order", () => {
   );
   assert.equal(approvalResource({ query: "x" }), null);
   assert.equal(approvalResource("x"), null);
+});
+
+test("formatRememberedApprovals tolerates malformed resource JSON without crashing", () => {
+  const output = formatRememberedApprovals([
+    {
+      id: 7,
+      conversationId: "conv-1",
+      server: "executor",
+      tool: "calendar.list",
+      resource: "{not-valid-json",
+      binding: "b",
+      createdAt: Date.UTC(2026, 11, 10, 12, 0),
+      origin: "telegram",
+    },
+  ]);
+  assert.match(output, /7\. executor\/calendar\.list/);
 });
