@@ -1158,8 +1158,6 @@ export class Tasks {
     if (this.ticking) return this.ticking;
     this.ticking = this.serialize(async () => {
       this.refresh();
-      // Authentication changes delay admission; do not consume an occurrence.
-      if (this.runtime.store.credentialMutation) return;
       const now = this.clock();
       this.admitMemoryConsolidation(now);
       // An explicit end time ends its goal before any due check runs, with
@@ -1465,9 +1463,6 @@ export class Tasks {
         )
       )
         continue;
-      // A login may start between two awaited admissions. Keep unsent runs
-      // pending with the same requestId so a later tick can admit them once.
-      if (store.credentialMutation) return;
       try {
         // Replayed after a crash with the SAME requestId; Runtime/Pi deduplicate admission.
         await this.runtime.submit(

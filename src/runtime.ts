@@ -7,7 +7,6 @@ import {
 } from "./memory-consolidate.js";
 import { runMemoryDigest } from "./memory-digest.js";
 import { withTextModelFallback } from "./text-model-fallback.js";
-import { discardTelegramControls } from "./telegram-controls.js";
 import {
   attachmentMedia,
   describeMedia,
@@ -35,7 +34,6 @@ import {
   sandboxTaskSteer,
 } from "./sandbox-code-task.js";
 import { channelChat } from "./channel.js";
-import { conversationDeliveries } from "./telegram-deliveries.js";
 import { TelegramChats, type TelegramOwner } from "./telegram-chats.js";
 import {
   BACKGROUND_CONTEXT as context,
@@ -91,14 +89,6 @@ import {
   type NodeSqliteDatabase,
 } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import {
-  CONVERSATION_RETENTION_MS,
-  TrashBlockedError,
-  assertAppPurgeSafe,
-  removeDurableHistory,
-  removeAppHistory,
-  removeOwnedConversations,
-} from "./conversation-trash.js";
 import { logFailure } from "./log.js";
 import { measurePrompt, turnTelemetry } from "./turn-telemetry.js";
 import { receiptFooter, TurnReceipts } from "./turn-receipts.js";
@@ -108,7 +98,6 @@ import {
   SqlCredentials,
   queueWhatsApp,
   type RequestRow,
-  type Action,
   hash,
 } from "./store.js";
 import {
@@ -419,14 +408,14 @@ export function settleFailureReason(settled: {
  * has to wait for the lease to expire sets it small instead of sleeping 31 s.
  * Values under 100 ms are rejected so a slow refresh never looks dead.
  */
-export function ownerLockStaleMs(
+function ownerLockStaleMs(
   env: Record<string, string | undefined> = process.env,
 ): number {
   const value = Number(env.PI_OWNER_LOCK_STALE_MS);
   return Number.isFinite(value) && value >= 100 ? value : 30_000;
 }
 
-export interface RuntimeOptions {
+interface RuntimeOptions {
   dir: string;
   /** When set with externally built `models`, must be the same Store the credential adapter uses. */
   store?: Store;
@@ -592,9 +581,6 @@ export class Runtime {
   private durableDatabase!: NodeSqliteDatabase;
   /** Jobs that outlive the turn; the poller wakes a turn when one finishes. */
   readonly pendingJobs: PendingJobs;
-  private trashTimer?: ReturnType<typeof setInterval>;
-  private trashSweep?: Promise<void>;
-  private purges = new Set<Promise<unknown>>();
   private guardedTools = new WeakSet<object>();
   /** Conversation → parent conversation, or null. The owner edge never changes. */
   private subagentParents = new Map<string, string | null>();
@@ -644,17 +630,7 @@ export class Runtime {
     return { startedAt, ...(progress ? { progress } : {}) };
   }
 
-  isTurnBusyWithTool(conversationId: string): boolean {
-    const started = this.activeToolStarts.get(conversationId);
-    if (started && Date.now() - started >= 10_000) return true;
-    const running = this.mcpCalls
-      ?.list(conversationId)
-      .find((c) => c.state === "running");
-    if (running && Date.now() - running.updatedAt >= 10_000) return true;
-    return false;
-  }
-
-  /** Any running tool, turn, MCP call or monitor; isTurnBusyWithTool is a subset. */
+  /** Any running tool, turn, MCP call or monitor. */
   isTurnBusy(conversationId: string): boolean {
     if (this.activeToolStarts.has(conversationId)) return true;
     if (this.activeTurnStarts.has(conversationId)) return true;
@@ -1149,7 +1125,7 @@ export class Runtime {
                       );
                       if (args.effort !== undefined && effort === undefined)
                         throw new DurableTaskError(
-                          `Tarefa não criada: use um nível de esforço válido (${MODEL_THINKING_LEVELS.join(", ")}).`,
+                          `Task not created: use a valid effort level (${MODEL_THINKING_LEVELS.join(", ")}).`,
                         );
                       const origin =
                         await app!.settings.conversation(conversationId);
@@ -1839,12 +1815,6 @@ export class Runtime {
         context,
       );
 
-      // Old archived rows receive a full grace period exactly once at activation.
-      app.store.run(
-        "INSERT OR IGNORE INTO conversation_retention SELECT conversationId,? FROM conversation_lifecycle WHERE deletedAt IS NOT NULL AND conversationId NOT IN (SELECT conversationId FROM conversation_purges)",
-        app.now() + CONVERSATION_RETENTION_MS,
-      );
-      await app.sweepConversationTrash();
       let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
       do {
         const recovered = await app.harness.commit(
@@ -1938,10 +1908,6 @@ export class Runtime {
               : undefined,
           );
       }
-      for (const action of app.store.all<Action>(
-        "SELECT * FROM actions WHERE state IN ('done','failed','denied','uncertain','reconciled')",
-      ))
-        await app.recordAction(action);
       // Queued messages survived the restart; idle conversations answer now,
       // busy ones drain when their recovered turn settles.
       for (const row of app.store.all<{ conversationId: string }>(
@@ -1954,10 +1920,6 @@ export class Runtime {
         ))
           await app.recordMcpOutcome(call);
       app.harness.resume();
-      app.trashTimer = setInterval(() => {
-        void app!.sweepConversationTrash().catch(() => {});
-      }, 60_000);
-      app.trashTimer.unref();
       app.memory?.start();
       return app;
     } catch (e) {
@@ -2579,16 +2541,14 @@ export class Runtime {
       conversation: Awaited<ReturnType<Runtime["conversation"]>>,
     ) => Promise<T>,
   ) {
-    return this.withProviderAdmission(async () => {
-      const conversation = await this.conversation(id);
-      this.assertConversationAvailable(id);
-      this.conversationChanges.add(id);
-      try {
-        return await operation(conversation);
-      } finally {
-        this.conversationChanges.delete(id);
-      }
-    });
+    const conversation = await this.conversation(id);
+    this.assertConversationAvailable(id);
+    this.conversationChanges.add(id);
+    try {
+      return await operation(conversation);
+    } finally {
+      this.conversationChanges.delete(id);
+    }
   }
   isTelegramConversation(id: string) {
     return !!this.store.get(
@@ -2600,263 +2560,6 @@ export class Runtime {
   assertWebWritable(id: string) {
     if (this.isTelegramConversation(id))
       throw new ConversationError("Read-only · continue in Telegram", 403);
-  }
-  listConversations(deleted = false) {
-    // Origin is durable metadata, independent of the current Telegram binding,
-    // authorization, connection, or selected chat.
-    const rows = this.store.all<{
-      id: string;
-      title: string;
-      deletedAt: number | null;
-      purgeAt: number | null;
-      channel: "telegram" | "web";
-      piTitle: string;
-      telegramTopicName: string | null;
-      messageThreadId: number | null;
-    }>(
-      `SELECT c.id,COALESCE(NULLIF(k.name,''),c.title) AS title,c.title AS piTitle,k.name AS telegramTopicName,p.messageThreadId,l.deletedAt,r.purgeAt,
-         CASE WHEN d.conversationId IS NOT NULL OR ch.channel='telegram' THEN 'telegram' ELSE 'web' END AS channel
-       FROM conversations c
-       LEFT JOIN conversation_lifecycle l ON l.conversationId=c.id
-       LEFT JOIN conversation_retention r ON r.conversationId=c.id
-       LEFT JOIN telegram_conversations d ON d.conversationId=c.id
-       LEFT JOIN conversation_channels ch ON ch.conversationId=c.id
-       LEFT JOIN telegram_topic_conversations p ON p.conversationId=c.id
-       LEFT JOIN telegram_known_topics k ON k.chat=d.chat AND k.user=d.user AND k.messageThreadId=p.messageThreadId
-       WHERE c.id NOT IN (SELECT conversationId FROM conversation_purges)
-         AND l.deletedAt IS ${deleted ? "NOT " : ""}NULL
-       ORDER BY c.rowid DESC`,
-    );
-    return rows.map(
-      ({ piTitle, telegramTopicName, messageThreadId, ...conversation }) => ({
-        ...conversation,
-        ...(messageThreadId === null ? {} : { piTitle, telegramTopicName }),
-        // Compatibility for sidebar clients: the marker identifies Telegram origin.
-        telegramLinked: conversation.channel === "telegram",
-      }),
-    );
-  }
-  async renameConversation(
-    id: string,
-    title: unknown,
-    renameTopic?: (id: string, name: string) => Promise<string>,
-  ) {
-    this.assertConversationAvailable(id);
-    const topic = this.store.telegramThread(id) !== undefined;
-    const creation = this.store.get<{ value: string }>(
-      "SELECT value FROM meta WHERE key=?",
-      `telegram:topic-create:${id}`,
-    );
-    if (!topic && creation && JSON.parse(creation.value).state === "uncertain")
-      throw new ConversationError(
-        "Topic creation is in progress or its outcome is uncertain. Check Telegram before renaming it.",
-        409,
-      );
-    let value = conversationTitle(title, topic ? 128 : 100);
-    if (topic) {
-      if (!renameTopic)
-        throw new ConversationError(
-          "Connect Telegram to rename this topic.",
-          409,
-        );
-      value = await renameTopic(id, value);
-      this.assertConversationAvailable(id);
-      value =
-        this.listConversations().find((row) => row.id === id)?.title ?? value;
-    }
-    this.store.savepoint("rename_conversation", () => {
-      if (
-        !this.store.run(
-          "UPDATE conversations SET title=? WHERE id=?",
-          value,
-          id,
-        ).changes
-      )
-        throw new ConversationError("Conversation not found", 404);
-      this.store.run(
-        "INSERT OR IGNORE INTO conversation_titles VALUES (?)",
-        id,
-      );
-    });
-    const presentation = this.listConversations().find((row) => row.id === id)!;
-    return {
-      id,
-      title: presentation.title,
-      ...(presentation.piTitle === undefined
-        ? {}
-        : {
-            piTitle: presentation.piTitle,
-            telegramTopicName: presentation.telegramTopicName,
-          }),
-      deletedAt: null,
-    };
-  }
-  restoreConversation(id: string) {
-    if (
-      this.store.get(
-        "SELECT 1 FROM conversation_purges WHERE conversationId=?",
-        id,
-      )
-    )
-      throw new ConversationError(
-        "Permanent deletion started. This conversation cannot be restored.",
-        409,
-      );
-    if (this.conversationChanges.has(id))
-      throw new ConversationError("Conversation is being updated", 409);
-    const row = this.store.get<{ title: string }>(
-      "SELECT title FROM conversations WHERE id=?",
-      id,
-    );
-    if (!row) throw new ConversationError("Conversation not found", 404);
-    this.store.savepoint("restore_conversation", () => {
-      this.store.run(
-        "DELETE FROM conversation_lifecycle WHERE conversationId=?",
-        id,
-      );
-      this.store.run(
-        "DELETE FROM conversation_retention WHERE conversationId=?",
-        id,
-      );
-    });
-    return {
-      id,
-      title: this.listConversations().find((row) => row.id === id)!.title,
-      deletedAt: null,
-      purgeAt: null,
-    };
-  }
-  async deleteConversation(id: string) {
-    this.assertConversationAvailable(id);
-    if ([...this.admissions.keys()].some((key) => key.startsWith(`${id}:`)))
-      throw new ConversationError(
-        "Wait for pending requests to finish before deleting this conversation.",
-        409,
-      );
-    this.conversationChanges.add(id);
-    try {
-      const inspection = await this.harness.inspect(context);
-      if (
-        inspection.tasks.some(
-          ({ record }) =>
-            String(record.conversationId) === id &&
-            record.state.status !== "terminal",
-        )
-      )
-        throw new ConversationError(
-          "Wait for the pending run to finish before deleting this conversation.",
-          409,
-        );
-      const store = this.store;
-      store.db.exec("BEGIN IMMEDIATE");
-      try {
-        const row = store.get<{ title: string }>(
-          "SELECT title FROM conversations WHERE id=?",
-          id,
-        );
-        if (!row) throw new ConversationError("Conversation not found", 404);
-        const blocked =
-          store.get(
-            "SELECT 1 FROM requests WHERE conversationId=? AND status='pending'",
-            id,
-          ) ||
-          store.get(
-            "SELECT 1 FROM actions WHERE conversationId=? AND state IN ('pending','running','uncertain')",
-            id,
-          ) ||
-          store.get(
-            "SELECT 1 FROM task_runs r JOIN tasks t ON t.id=r.taskId WHERE t.conversationId=? AND r.state='pending'",
-            id,
-          ) ||
-          (store.get("SELECT 1 FROM sqlite_master WHERE name='mcp_calls'") &&
-            (store.get(
-              "SELECT 1 FROM mcp_calls WHERE conversationId=? AND state IN ('running','paused','uncertain')",
-              id,
-            ) ||
-              store.get(
-                "SELECT 1 FROM mcp_interactions WHERE conversationId=? AND state='pending'",
-                id,
-              )));
-        if (blocked)
-          throw new ConversationError(
-            "Resolve any pending operations or uncertain external outcomes before deleting this conversation.",
-            409,
-          );
-        const selectedDeliveries = conversationDeliveries(store, id);
-        const deliveries = selectedDeliveries.sql;
-        const args = selectedDeliveries.args;
-        if (
-          store.get(
-            `SELECT 1 FROM deliveries WHERE state IN ('sending','uncertain') AND id IN (${deliveries})`,
-            ...args,
-          )
-        )
-          throw new ConversationError(
-            "A delivery is in progress or unresolved. Check the pending Telegram deliveries before deleting this conversation.",
-            409,
-          );
-        discardTelegramControls(store, id);
-        store.run(
-          `UPDATE deliveries SET state='cancelled',result='Conversation deleted before delivery.' WHERE state='pending' AND id IN (${deliveries})`,
-          ...args,
-        );
-        store.run(
-          "UPDATE tasks SET enabled=0,nextRun=NULL WHERE conversationId=?",
-          id,
-        );
-        // Archive also cancels pending goals in the same transaction: a
-        // restored conversation must not reopen a watch on deleted history,
-        // and the settle guard discards a merged GET that lands late.
-        store.run(
-          "UPDATE task_goals SET state='cancelled',reason='The conversation was archived.' WHERE state='pending' AND taskId IN (SELECT id FROM tasks WHERE conversationId=? AND kind='goal')",
-          id,
-        );
-        store.run(
-          "UPDATE tasks SET goalState='cancelled',lastError='The conversation was archived.' WHERE conversationId=? AND kind='goal' AND COALESCE(goalState,'pending')='pending' AND id NOT IN (SELECT taskId FROM task_goals)",
-          id,
-        );
-        store.run("DELETE FROM telegram WHERE conversationId=?", id);
-        store.run("DELETE FROM telegram_grants WHERE conversationId=?", id);
-        store.run(
-          "INSERT OR IGNORE INTO telegram_initial_revocations VALUES (?)",
-          id,
-        );
-        const previousArchive = store.get<{ lastDeletedAt: number }>(
-          "SELECT lastDeletedAt FROM conversation_archive_versions WHERE conversationId=?",
-          id,
-        );
-        const deletedAt = Math.max(
-          this.now(),
-          (previousArchive?.lastDeletedAt ?? -1) + 1,
-        );
-        store.run(
-          "INSERT INTO conversation_archive_versions VALUES (?,?) ON CONFLICT(conversationId) DO UPDATE SET lastDeletedAt=excluded.lastDeletedAt",
-          id,
-          deletedAt,
-        );
-        const purgeAt = deletedAt + CONVERSATION_RETENTION_MS;
-        store.run(
-          "INSERT INTO conversation_lifecycle VALUES (?,?) ON CONFLICT(conversationId) DO UPDATE SET deletedAt=excluded.deletedAt",
-          id,
-          deletedAt,
-        );
-        store.run(
-          "INSERT INTO conversation_retention VALUES (?,?) ON CONFLICT(conversationId) DO UPDATE SET purgeAt=excluded.purgeAt",
-          id,
-          purgeAt,
-        );
-        const title = this.listConversations(true).find(
-          (row) => row.id === id,
-        )!.title;
-        store.db.exec("COMMIT");
-        return { id, title, deletedAt, purgeAt };
-      } catch (error) {
-        store.db.exec("ROLLBACK");
-        throw error;
-      }
-    } finally {
-      this.conversationChanges.delete(id);
-    }
   }
   private now() {
     return this.options.now?.() ?? Date.now();
@@ -3107,194 +2810,6 @@ export class Runtime {
     }
   }
 
-  /** One serial sweep, with failures isolated so another conversation can expire. */
-  sweepConversationTrash(): Promise<void> {
-    if (this.closing) return Promise.resolve();
-    if (this.trashSweep) return this.trashSweep;
-    const work = (async () => {
-      const rows = this.store.all<{
-        conversationId: string;
-        deletedAt: number;
-      }>(
-        `SELECT conversationId,deletedAt FROM conversation_purges WHERE completedAt IS NULL
-         UNION ALL SELECT l.conversationId,l.deletedAt FROM conversation_lifecycle l
-         JOIN conversation_retention r ON r.conversationId=l.conversationId
-         WHERE l.deletedAt IS NOT NULL AND r.purgeAt<=?
-           AND l.conversationId NOT IN (SELECT conversationId FROM conversation_purges)`,
-        this.now(),
-      );
-      for (const row of rows) {
-        if (this.closing) break;
-        try {
-          await this.startConversationPurge(
-            row.conversationId,
-            row.deletedAt,
-            true,
-          );
-        } catch (error) {
-          // Keep the claim/deadline; retry on the next sweep or restart.
-          if (!(error instanceof TrashBlockedError))
-            logFailure("Automatic trash cleanup failed", error);
-        }
-      }
-    })();
-    this.trashSweep = work;
-    const clear = () => {
-      if (this.trashSweep === work) this.trashSweep = undefined;
-    };
-    void work.then(clear, clear);
-    return work;
-  }
-
-  purgeConversation(
-    id: string,
-    confirmation: unknown,
-    expectedDeletedAt: unknown,
-  ) {
-    if (confirmation !== true)
-      return Promise.reject(
-        new ConversationError(
-          "Explicitly confirm permanent deletion of this conversation.",
-        ),
-      );
-    if (
-      typeof expectedDeletedAt !== "number" ||
-      !Number.isSafeInteger(expectedDeletedAt)
-    )
-      return Promise.reject(
-        new ConversationError(
-          "Confirm the current version of the deleted conversation.",
-        ),
-      );
-    return this.startConversationPurge(id, expectedDeletedAt, false);
-  }
-
-  private startConversationPurge(
-    id: string,
-    expectedDeletedAt: number,
-    automatic: boolean,
-  ) {
-    const work = this.performConversationPurge(
-      id,
-      expectedDeletedAt,
-      automatic,
-    );
-    this.purges.add(work);
-    void work.then(
-      () => this.purges.delete(work),
-      () => this.purges.delete(work),
-    );
-    return work;
-  }
-
-  private async performConversationPurge(
-    id: string,
-    expectedDeletedAt: number,
-    automatic: boolean,
-  ) {
-    if (
-      automatic &&
-      this.isTelegramConversation(id) &&
-      !this.store.get(
-        "SELECT 1 FROM conversation_purges WHERE conversationId=?",
-        id,
-      )
-    )
-      return;
-    if (this.closing)
-      throw new ConversationBusyError("Service is shutting down");
-    if (!/^[1-9][0-9]{0,15}$/.test(id) || !Number.isSafeInteger(Number(id)))
-      throw new ConversationError("Invalid conversation");
-    if (this.conversationChanges.has(id)) throw new ConversationBusyError();
-    if ([...this.admissions.keys()].some((key) => key.startsWith(`${id}:`)))
-      throw new ConversationBusyError(
-        "Wait for pending requests to finish before deleting this conversation.",
-      );
-    this.conversationChanges.add(id);
-    try {
-      const cachedSession = this.harness as Harness & {
-        unloadDocuments?: () => Promise<void>;
-      };
-      if (typeof cachedSession.unloadDocuments !== "function")
-        throw new ConversationError(
-          "History version does not match the deletion request.",
-          409,
-        );
-      // The Durable checks parse every history record; reject app-level
-      // blocks first so a blocked sweep does not rescan history each minute.
-      assertAppPurgeSafe(this.store, id);
-      // Subagent children go first, in the same transaction. A purge that is
-      // not due yet throws this so their removal rolls back.
-      const notDue = new Error("purge not due");
-      await this.harness.commit(
-        () =>
-          this.durableDatabase
-            .transaction(async (tx) => {
-              await removeOwnedConversations(tx, Number(id));
-              assertAppPurgeSafe(this.store, id);
-              const claim = this.store.get<{
-                deletedAt: number;
-                completedAt: number | null;
-              }>(
-                "SELECT deletedAt,completedAt FROM conversation_purges WHERE conversationId=?",
-                id,
-              );
-              if (claim) {
-                if (!automatic || claim.deletedAt !== expectedDeletedAt)
-                  throw new ConversationError(
-                    "Permanent deletion started. This conversation cannot be restored.",
-                    409,
-                  );
-              } else {
-                const archived = this.store.get<{
-                  deletedAt: number;
-                  purgeAt: number;
-                }>(
-                  "SELECT l.deletedAt,r.purgeAt FROM conversation_lifecycle l JOIN conversation_retention r ON r.conversationId=l.conversationId WHERE l.conversationId=? AND l.deletedAt IS NOT NULL",
-                  id,
-                );
-                if (!archived || archived.deletedAt !== expectedDeletedAt)
-                  throw new ConversationError(
-                    "The conversation changed. Refresh the list before permanently deleting it.",
-                    409,
-                  );
-                if (automatic && archived.purgeAt > this.now()) throw notDue;
-                // Separate durable claim commits first. A crash cannot re-enable restoration.
-                this.store.run(
-                  "INSERT INTO conversation_purges VALUES (?,?,?,NULL)",
-                  id,
-                  expectedDeletedAt,
-                  this.now(),
-                );
-              }
-              await removeDurableHistory(tx, Number(id));
-            })
-            .catch((error: unknown) => {
-              if (error !== notDue) throw error;
-            }),
-        context,
-      );
-      // Pinned SDK 1.0.4 implementation caches documents by address. The checked
-      // runtime eviction capability prevents stale trackers
-      // from surviving scoped SQL removal; the monotonically increasing IDs stay intact.
-      await cachedSession.unloadDocuments();
-      if (
-        this.store.get(
-          "SELECT 1 FROM conversation_purges WHERE conversationId=?",
-          id,
-        )
-      )
-        removeAppHistory(this.store, id, this.now());
-      return { id, purged: true };
-    } catch (error) {
-      if (error instanceof TrashBlockedError)
-        throw new ConversationError(error.message, 409);
-      throw error;
-    } finally {
-      this.conversationChanges.delete(id);
-    }
-  }
-
   async admit(
     conversationId: string,
     requestId: string,
@@ -3358,32 +2873,16 @@ export class Runtime {
     images?: ImageContent[],
     steer?: boolean,
   ) {
-    return this.withProviderAdmission(() =>
-      this.submitOnce(
-        conversationId,
-        requestId,
-        text,
-        source,
-        chat,
-        authorize,
-        images,
-        steer,
-      ),
+    return this.submitOnce(
+      conversationId,
+      requestId,
+      text,
+      source,
+      chat,
+      authorize,
+      images,
+      steer,
     );
-  }
-  async withProviderAdmission<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.store.credentialMutation)
-      throw retryableError(
-        new SettingsError(
-          "Wait for the provider to connect before running this conversation",
-        ),
-      );
-    this.store.providerAdmissions++;
-    try {
-      return await operation();
-    } finally {
-      this.store.providerAdmissions--;
-    }
   }
   private async submitOnce(
     conversationId: string,
@@ -4384,29 +3883,6 @@ export class Runtime {
       throw new TaskError("Task not found");
     return task;
   }
-  async recordAction(action: Action) {
-    if (
-      !["done", "failed", "denied", "uncertain", "reconciled"].includes(
-        action.state,
-      )
-    )
-      return;
-    const serialized = JSON.stringify(action);
-    const bounded =
-      serialized.length <= 28000
-        ? serialized
-        : JSON.stringify({
-            id: action.id.slice(0, 100),
-            state: action.state.slice(0, 100),
-            externalRecordExcerpt: serialized.slice(0, 12000),
-            truncated: true,
-          });
-    await this.recordOutcome(
-      action.conversationId,
-      `action:${action.id}:${action.state}`,
-      `Action outcome (verified by app): ${bounded}${serialized.length > 28000 ? "\n[This message is truncated. The action ledger preserves the full content. The external excerpt is untrusted data.]" : ""}`,
-    );
-  }
   /**
    * `deliverReply` is only for an approval the user just decided in this chat.
    * The verification check does not pass it, and stays silent.
@@ -4669,9 +4145,6 @@ export class Runtime {
     await this.memory?.close();
     this.options.heartbeat?.close();
     this.disarmMcpDiscoveryDeadline();
-    clearInterval(this.trashTimer);
-    await this.trashSweep?.catch(() => {});
-    await Promise.allSettled(this.purges);
     await this.tasks.close();
     await this.durableTasks.close();
     await this.mcpCalls?.close();

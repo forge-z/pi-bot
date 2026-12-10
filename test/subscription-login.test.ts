@@ -12,19 +12,24 @@ import {
 } from "../src/settings.js";
 import { writeStoredSetup } from "../src/setup.js";
 import {
-  readChatgptAuthMode,
   runSubscriptionLogin,
   subscriptionChatCatalog,
   writeChatgptAuthMode,
 } from "../src/subscription-login.js";
 
+/** The volume flag writeChatgptAuthMode stores; nothing in src reads it back. */
+const chatgptAuthMode = (store: Store) =>
+  store.get<{ value: string }>(
+    "SELECT value FROM meta WHERE key='chatgpt-auth:live'",
+  )?.value === "chatgpt";
+
 test("writeChatgptAuthMode persists volume equivalent of LLM_AUTH=chatgpt", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-sub-login-"));
   const store = new Store(dir);
   try {
-    assert.equal(readChatgptAuthMode(store), false);
+    assert.equal(chatgptAuthMode(store), false);
     writeChatgptAuthMode(store);
-    assert.equal(readChatgptAuthMode(store), true);
+    assert.equal(chatgptAuthMode(store), true);
   } finally {
     store.close();
   }
@@ -54,7 +59,7 @@ test("runSubscriptionLogin stores oauth tokens and auth mode", async () => {
   });
 
   assert.deepEqual(loginCalls, ["openai"]);
-  assert.equal(readChatgptAuthMode(store), true);
+  assert.equal(chatgptAuthMode(store), true);
   const catalog = subscriptionChatCatalog(models, "openai");
   assert.equal(catalog[0]?.id, "gpt-5");
   assert.ok(catalog[0]?.efforts.length);

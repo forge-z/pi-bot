@@ -302,7 +302,7 @@ export function migrateLegacyOfficialSetup(
  * `both` is Executor plus Composio. Upsy tokens live in the OAuth credential,
  * not in this meta row.
  */
-export type AggregatorChoice =
+type AggregatorChoice =
   "composio" | "executor" | "upsy" | "self-hosted" | "both" | "none";
 
 export interface AggregatorRecord {
@@ -706,9 +706,9 @@ export function resolveWhatsappUsers(
  * WhatsApp Agent Platform API key from `npm run setup`. A credential, like the
  * Telegram token; the env var named by `whatsapp_agent.token_env` overrides it.
  */
-export const WHATSAPP_AGENT_VOLUME_CREDENTIAL = "whatsapp-agent-token";
+const WHATSAPP_AGENT_VOLUME_CREDENTIAL = "whatsapp-agent-token";
 
-export interface StoredWhatsappAgent {
+interface StoredWhatsappAgent {
   token?: string;
 }
 

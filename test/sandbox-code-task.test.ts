@@ -253,7 +253,7 @@ async function taskRun(app: Runtime, origin: string) {
   markScheduled(app, run);
   assert.equal(app.scheduledTurn(run), true);
   assert.equal(app.scheduledTurn(origin), false);
-  return { run, prefix: `Tarefa ${task.id.slice(0, 8)} · ` };
+  return { run, prefix: `Task ${task.id.slice(0, 8)} · ` };
 }
 
 async function deliveryTopic(app: Runtime) {
@@ -348,7 +348,7 @@ test("writes=true waits for approval and dispatches only after accept", async ()
     const message = payload.elicitation.message;
     assert.equal(
       message,
-      "Code task with write access\npermite somente: push do branch\nrepo: example/app\nagent: agy\nbranch: feature/x\nprompt: abra um PR [link] com o parser",
+      "Code task with write access\nallows only: push the branch\nrepo: example/app\nagent: agy\nbranch: feature/x\nprompt: abra um PR [link] com o parser",
     );
     assert.match(message, /example\/app/);
     assert.match(message, /agy/);
@@ -470,7 +470,7 @@ test("a durable write job queues the approval card and result in the task's orig
     assert.equal(launched(f.calls).length, 0);
     const [interaction] = f.app.mcpCalls!.interactions(origin);
     assert.ok(interaction);
-    const preview = `${prefix}Code task with write access\npermite somente: push do branch\nrepo: example/app\nagent: pi\nbranch: (job default)\nprompt: Run job`;
+    const preview = `${prefix}Code task with write access\nallows only: push the branch\nrepo: example/app\nagent: pi\nbranch: (job default)\nprompt: Run job`;
     assert.equal(JSON.parse(interaction.payload).elicitation.message, preview);
     queueMcpApprovals(f.app);
     const card = f.app.store.get<Delivery>(
@@ -1391,9 +1391,9 @@ test("a configured sandbox task is on the model tool list and the prompt forbids
 // Write scopes. The card line is the owner's view of what the job may do; the prompt
 // block is the job's view of the same grant. `run-job.sh` opens a PR only with allow.pr.
 const SCOPE_CARD = {
-  push: "permite somente: push do branch",
-  pushPr: "permite somente: push do branch, abrir pull request",
-  all: "permite somente: push do branch, abrir pull request, comentar no GitHub",
+  push: "allows only: push the branch",
+  pushPr: "allows only: push the branch, open a pull request",
+  all: "allows only: push the branch, open a pull request, comment on GitHub",
 };
 const OTHER_WRITES =
   "Every other write is forbidden too: merging, closing, labeling, releases, tags, and pushes to any other branch.";

@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The native `weather` tool provides current conditions and up to 16 days of forecasts from Open-Meteo. It uses the free non-commercial API and can be turned off in the **Web search** setup menu.
 - `/goal` accepts natural-language requests as a deterministic fallback (no LLM at runtime), e.g. `acompanhe https://github.com/forge-z/pi-bot/pulls a cada 1 hora ate a PR #66 ser publicada.` — one PR, one interval, optional check cap; conflicting PR numbers or repositories are refused. The structured `/goal pr owner/repo#N <min> <max>` form is unchanged.
 - `/goal check <number>` reads one goal right now and answers in one line, without counting an attempt or changing its schedule.
-- An interrupted durable task can be retried from the chat: `reject` (`refaça: <motivo>`) now also accepts an `interrupted` task and queues it again with the reason recorded. The next run is the next attempt and writes the next artifact version; earlier files stay. `done` and `cancelled` are still refused with the same message.
+- An interrupted durable task can be retried from the chat: `reject` (`redo: <reason>`) now also accepts an `interrupted` task and queues it again with the reason recorded. The next run is the next attempt and writes the next artifact version; earlier files stay. `done` and `cancelled` are still refused with the same message.
 - `durable_task create` accepts an optional `maxTurns`, from 1 up to the per-task ceiling of 50. A task keeps it across retries and rejections; without it, the configured `durable_tasks.max_turns` default applies as before.
 
 ### Security
@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP OAuth discovery refuses resource metadata, issuer, authorization, token, and registration URLs whose host is a private, loopback, link-local, CGNAT, ULA, or metadata IP, including hostnames that resolve to one.
 - Updated vulnerable transitive dependencies (`zod`, `body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `minimatch`, `cross-spawn` 7.1.2, `ws` 8.23.2). Remaining `npm audit` findings are 4 moderate advisories in the `node-html-markdown` → `node-html-parser` → `css-select` → `css-what` chain, which currently have no non-breaking fix.
 - Instabox code tasks reject `.` and `..` repository segments and branch names that could be read as git options or refspecs, both in the bot and in `run-job.sh`.
-- `sandbox_code_task` write access is now scoped. `writes=true` alone grants push only; a pull request or a comment must be requested with `allow: { pr: true }` or `allow: { comment: true }`. The approval card lists the granted operations (`permite somente: …`), the job prompt ends with the same list and forbids the rest, and an incoherent grant (`push: false`, an unknown scope, `allow` without `writes=true`) is refused. `run-job.sh` opens a pull request only when `allow.pr` is true; reinstall it on the machine for that to take effect. The agent's own `git`/`gh` calls are still governed only by the prompt.
+- `sandbox_code_task` write access is now scoped. `writes=true` alone grants push only; a pull request or a comment must be requested with `allow: { pr: true }` or `allow: { comment: true }`. The approval card lists the granted operations (`allows only: …`), the job prompt ends with the same list and forbids the rest, and an incoherent grant (`push: false`, an unknown scope, `allow` without `writes=true`) is refused. `run-job.sh` opens a pull request only when `allow.pr` is true; reinstall it on the machine for that to take effect. The agent's own `git`/`gh` calls are still governed only by the prompt.
 
 ### Changed
 
@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A GitHub rate limit (HTTP 403/429) no longer uses up a goal's checks: the goal retries at its interval and the chat is told once when it starts.
 - A PR GitHub reports as not found (HTTP 404) blocks its goal on the first check, saying the PR does not exist, was renamed, or became private.
 - `/goal` refuses a second pending goal for the same PR in the same chat and names the existing goal to cancel.
+- Durable task replies, notices and artifact headers, document and attachment refusals, the write-scope line of the code-task approval card, configuration validation errors and logs are now in English, like the rest of the bot. The assistant still answers in the user's language. Sizes use a decimal point (`1.1 KB`). Text the bot stores and reads back keeps its wording: memory profile sections, nightly digest headings, scheduled run statuses and Telegram author labels.
+
+### Removed
+
+- Conversation archive, trash, restore, rename and permanent purge left from the removed web interface, with the 60-second trash sweep, the `actions` ledger replay at startup (nothing has written that table since v0.2.0) and the `TelegramHttp` transport. None had a caller. Old volumes still open: no table or column changed, and a conversation archived through the web interface stays hidden and read-only, but is no longer purged after seven days.
+- Unused internals: the `PendingJobs` disabled state (health always reported `enabled: true`), `DurableTasks.transition()`, the provider-admission gate that no login ever closed, `Runtime.isTurnBusyWithTool`, `readChatgptAuthMode`, `knip.json` (knip is not installed), the orphan `test/mcp-crash-child.ts`, and the export keyword on symbols used only in their own file.
 
 ### Fixed
 
@@ -46,7 +52,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A queued durable task survives a restart. Startup interrupts only running tasks; a queued task stays queued, is due again at startup, and the next scheduler tick runs it. Before, every restart moved queued tasks to `interrupted`, so a task created before a deploy never ran.
 - A durable task attempt that ends without an answer (turn or wall-clock budget, any other failure, or the startup scan) now writes an artifact: a header saying the run did not finish, the reason and the elapsed time, then the text the run wrote. `show` no longer prints only the metadata of a failed task.
 - A natural-language `/goal` check cap written with an accent (`até 10 verificações`) is now read instead of silently falling back to 200, and an out-of-range cap (`no máximo 1000`, `max 2000`) is refused instead of being cut to its first digits or ignored. A cap written as `10x` or `10 vezes`, or with a thousands separator (`1.000`), keeps its meaning instead of silently falling back to 200 or being read as 1.
-- A permanent purge no longer fails with `TrashBlockedError` (HTTP 409) on a `durable.sqlite` migrated to schema 3. The safety check accepted only schemas 1 and 2 and compared schema 3 rows, stored as plain text, against the schema 2 format, so every purge was refused. Each version is now checked in its own row format and an unknown version is still refused.
 
 ## [0.6.0] - 2026-11-28
 

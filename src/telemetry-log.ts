@@ -2,13 +2,13 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TurnRecord, TurnUsage } from "./turn-telemetry.js";
 
-export interface PercentileStats {
+interface PercentileStats {
   samples: number;
   p50: number;
   p95: number;
 }
 
-export interface TurnStats {
+interface TurnStats {
   total: number;
   model: number;
   internal: number;
@@ -21,8 +21,8 @@ export interface TurnStats {
   mcpTotalMs: PercentileStats;
 }
 
-export const TELEMETRY_DEFAULT_HOURS = 24;
-export const TELEMETRY_MAX_HOURS = 168;
+const TELEMETRY_DEFAULT_HOURS = 24;
+const TELEMETRY_MAX_HOURS = 168;
 const HOUR_MS = 3_600_000;
 const MAX_READ_DAYS = 8;
 
@@ -192,7 +192,7 @@ export function formatTelemetryReport(
   ].join("\n");
 }
 
-export function parseTelemetryHours(argument: string) {
+function parseTelemetryHours(argument: string) {
   const text = argument.trim();
   if (!text) return TELEMETRY_DEFAULT_HOURS;
   if (!/^\d+$/.test(text)) return undefined;

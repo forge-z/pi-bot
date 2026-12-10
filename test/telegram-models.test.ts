@@ -19,7 +19,6 @@ import { linkChat } from "./link-chat.js";
 
 import { Telegram, type TelegramUpdate } from "../src/telegram.js";
 import type { TelegramReplyMarkup } from "../src/telegram-controls.js";
-import { discardTelegramControls } from "../src/telegram-controls.js";
 import { accountProvider } from "../src/provider-accounts.js";
 
 const message = (id: number, text: string): TelegramUpdate => ({
@@ -533,7 +532,7 @@ test("revocation and regrant while configure inspects the conversation invalidat
   }
 });
 
-test("revocation followed by regrant never revives old menus and permanent cleanup removes menu metadata", async () => {
+test("revocation followed by regrant never revives old menus", async () => {
   const f = await fixture();
   try {
     const original = (await f.send("/model")) as { conversationId: string };
@@ -556,13 +555,6 @@ test("revocation followed by regrant never revives old menus and permanent clean
       f.app.store.get(
         "SELECT 1 FROM meta WHERE key GLOB 'telegram:model-menu:*'",
       ),
-    );
-    discardTelegramControls(f.app.store, original.conversationId, true);
-    assert.equal(
-      f.app.store.get(
-        "SELECT 1 FROM meta WHERE key GLOB 'telegram:model-menu:*'",
-      ),
-      undefined,
     );
   } finally {
     await f.close();

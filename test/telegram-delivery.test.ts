@@ -6,11 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Delivery } from "../src/store.js";
 import { Runtime } from "../src/runtime.js";
-import {
-  Telegram,
-  TelegramHttp,
-  TelegramSendRefused,
-} from "../src/telegram.js";
+import { Telegram, TelegramSendRefused } from "../src/telegram.js";
 import { TelegramApiError, TelegramBotApi } from "../src/telegram-api.js";
 import { PendingJobs } from "../src/pending-jobs.js";
 
@@ -239,29 +235,6 @@ test("an uncertain Telegram send is never repeated across the job settlement cra
     await telegram.drain();
     await app.close();
     await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("HTTP transport sends explicit HTML only for new formatted ledger payloads", async () => {
-  const original = globalThis.fetch;
-  const bodies: Record<string, unknown>[] = [];
-  globalThis.fetch = async (_url, init) => {
-    bodies.push(JSON.parse(String(init?.body)));
-    return new Response(
-      JSON.stringify({ ok: true, result: { message_id: 1 } }),
-      { headers: { "content-type": "application/json" } },
-    );
-  };
-  try {
-    const http = new TelegramHttp("local_fake_no_network");
-    await http.send("42", "<b>Olá</b>", { parseMode: "HTML" });
-    await http.send("42", "**old plain text**");
-    assert.equal(bodies[0].parse_mode, "HTML");
-    assert.equal(bodies[0].text, "<b>Olá</b>");
-    assert.equal(bodies[1].parse_mode, undefined);
-    assert.equal(bodies[1].text, "**old plain text**");
-  } finally {
-    globalThis.fetch = original;
   }
 });
 

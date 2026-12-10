@@ -460,7 +460,7 @@ export function effectiveToolCalls(
 }
 
 /** The configured long-task tool name (empty when none is configured). */
-export function configuredSandboxTool() {
+function configuredSandboxTool() {
   const raw = loadHarnessConfig().sandboxTask;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
   const name = (raw as { tool?: unknown }).tool;
@@ -1935,7 +1935,7 @@ export class McpCalls {
         content ?? {},
       );
       if (!validation.valid)
-        throw new PolicyError("Preencha os campos exigidos pelo servidor MCP");
+        throw new PolicyError("Fill in the fields the MCP server requires");
     }
     const waiter = this.waiters.get(id);
     if (interaction.kind !== "resume" && !urlRequired && !waiter)

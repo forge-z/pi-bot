@@ -32,7 +32,7 @@ import {
  */
 
 /** Calls per minute per agent, per method. Retries count against the same budget. */
-export const AGENT_BUDGETS = { send: 12, status: 12, poll: 15, media: 12 };
+const AGENT_BUDGETS = { send: 12, status: 12, poll: 15, media: 12 };
 type BudgetName = keyof typeof AGENT_BUDGETS;
 const WINDOW_MS = 60_000;
 
@@ -52,7 +52,7 @@ const SEND_PAUSE_MS = 30_000;
 
 const NOT_SUPPORTED =
   "I can read text, images, stickers and audio in this chat. This message type is not supported.";
-export const WHATSAPP_AGENT_ATTACHMENT_UNSUPPORTED =
+const WHATSAPP_AGENT_ATTACHMENT_UNSUPPORTED =
   "Attachment received, but I can't read this file type on WhatsApp. I can read images, voice messages, and stickers.";
 
 /** Last four characters of the opaque id, for logs. */
@@ -167,7 +167,7 @@ function isNotSent(error: AgentApiError) {
 
 class MediaRefused extends Error {}
 
-export interface WhatsAppAgentOptions {
+interface WhatsAppAgentOptions {
   /** `$DATA_DIR/whatsapp-agent`. */
   stateDir: string;
   /** The agent API key. Empty stops the channel with a setup message. */

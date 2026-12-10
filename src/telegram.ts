@@ -338,124 +338,6 @@ export interface TelegramTransport {
   ): Promise<unknown>;
 }
 export class TelegramInputError extends Error {}
-export class TelegramHttp implements TelegramTransport {
-  constructor(private token: string) {}
-  async editMessage(
-    chat: string,
-    messageId: number,
-    text: string,
-    markup: TelegramReplyMarkup,
-  ) {
-    const response = await fetch(
-      `https://api.telegram.org/bot${this.token}/editMessageText`,
-      {
-        method: "POST",
-        redirect: "error",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chat,
-          message_id: messageId,
-          text,
-          reply_markup: markup,
-        }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-    const result = (await response.json()) as { ok?: boolean };
-    if (!response.ok || result.ok !== true)
-      throw new Error("Failed to update the Telegram menu");
-    return result;
-  }
-  async answerCallback(id: string, text: string) {
-    const response = await fetch(
-      `https://api.telegram.org/bot${this.token}/answerCallbackQuery`,
-      {
-        method: "POST",
-        redirect: "error",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ callback_query_id: id, text }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-    const result = (await response.json()) as { ok?: boolean };
-    if (!response.ok || result.ok !== true)
-      throw new Error("Failed to respond to the Telegram control");
-    return result;
-  }
-  async typing(chat: string, options: TelegramTypingOptions = {}) {
-    try {
-      const response = await fetch(
-        `https://api.telegram.org/bot${this.token}/sendChatAction`,
-        {
-          method: "POST",
-          redirect: "error",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chat,
-            action: "typing",
-            ...(options.messageThreadId === undefined
-              ? {}
-              : { message_thread_id: options.messageThreadId }),
-          }),
-          signal: AbortSignal.any([
-            AbortSignal.timeout(2000),
-            ...(options.signal ? [options.signal] : []),
-          ]),
-        },
-      );
-      const result = (await response.json()) as { ok?: boolean };
-      if (!response.ok || result.ok !== true) throw new Error();
-      return result;
-    } catch {
-      throw new Error("Telegram activity indicator failed");
-    }
-  }
-  async send(
-    chat: string,
-    text: string,
-    options?: {
-      parseMode?: "HTML";
-      messageThreadId?: number;
-      replyMarkup?: TelegramReplyMarkup;
-      forceReply?: boolean;
-      replyTo?: number;
-    },
-  ) {
-    const response = await fetch(
-      `https://api.telegram.org/bot${this.token}/sendMessage`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chat,
-          text,
-          ...(options?.forceReply
-            ? { reply_markup: { force_reply: true, selective: true } }
-            : {}),
-          ...(options?.replyMarkup
-            ? { reply_markup: options.replyMarkup }
-            : {}),
-          ...(options?.parseMode ? { parse_mode: options.parseMode } : {}),
-          ...(options?.messageThreadId === undefined
-            ? {}
-            : { message_thread_id: options.messageThreadId }),
-          ...(options?.replyTo
-            ? {
-                reply_parameters: {
-                  message_id: options.replyTo,
-                  allow_sending_without_reply: true,
-                },
-              }
-            : {}),
-        }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-    const result = (await response.json()) as { ok?: boolean };
-    if (!response.ok || !result.ok) throw new Error("Telegram delivery failed");
-    return result;
-  }
-}
 /** Telegram answered and refused the message, so it was definitely not delivered. */
 export class TelegramSendRefused extends Error {
   constructor(
@@ -920,7 +802,7 @@ export class Telegram {
         message.text.trimStart().startsWith("/")
       )
         console.warn(
-          `Comando Telegram ignorado (allowlist ou tipo de chat): user=${user} chat=${chat} type=${message.chat.type}. Ajuste TELEGRAM_ALLOWED_USERS/TELEGRAM_ALLOWED_CHATS ou use DM/supergrupo.`,
+          `Telegram command ignored (allowlist or chat type): user=${user} chat=${chat} type=${message.chat.type}. Adjust TELEGRAM_ALLOWED_USERS/TELEGRAM_ALLOWED_CHATS or use a DM/supergroup.`,
         );
       return { ignored: true };
     }
@@ -1242,17 +1124,6 @@ export class Telegram {
       authorize(request.conversationId);
       // Runtime.open reattaches/submits durable requests using their original
       // owner and native requestId; the update must not admit a topic copy.
-      return true;
-    }
-    const decision = /^\/(approve|deny)\s+([a-f0-9]{24})$/.exec(text);
-    const action =
-      decision &&
-      store.get<{ conversationId: string }>(
-        "SELECT conversationId FROM actions WHERE id=? AND state!='pending'",
-        decision[2],
-      );
-    if (action) {
-      authorize(action.conversationId);
       return true;
     }
     return false;
@@ -2149,7 +2020,7 @@ export class Telegram {
               error.code !== 429
             ) {
               console.log(
-                `Pi-Agent: replyTo=${sendOptions.replyTo} recusado pelo Telegram; enviando sem reply.`,
+                `Pi-Agent: replyTo=${sendOptions.replyTo} refused by Telegram; sending without a reply.`,
               );
               const rest = { ...sendOptions };
               delete rest.replyTo;

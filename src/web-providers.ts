@@ -13,7 +13,7 @@ export type RemoteWebProvider = keyof typeof WEB_KEY_ENV;
 export const WEB_SEARCH_PROVIDERS = Object.keys(
   WEB_KEY_ENV,
 ) as RemoteWebProvider[];
-export const WEB_EXTRACT_PROVIDERS = [
+const WEB_EXTRACT_PROVIDERS = [
   "local",
   "context",
   "deepseek",

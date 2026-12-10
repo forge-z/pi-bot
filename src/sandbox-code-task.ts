@@ -191,7 +191,7 @@ function clip(value: string) {
  *   pull request or comment made by the agent itself is stopped only by the prompt
  *   below. Executor sees one `machines.exec` call and knows no scopes.
  */
-export interface WriteScopes {
+interface WriteScopes {
   push: boolean;
   pr: boolean;
   comment: boolean;
@@ -199,9 +199,9 @@ export interface WriteScopes {
 
 const SCOPE_NAMES = ["push", "pr", "comment"] as const;
 const SCOPE_CARD: Record<keyof WriteScopes, string> = {
-  push: "push do branch",
-  pr: "abrir pull request",
-  comment: "comentar no GitHub",
+  push: "push the branch",
+  pr: "open a pull request",
+  comment: "comment on GitHub",
 };
 const SCOPE_PROMPT: Record<keyof WriteScopes, string> = {
   push: "push the job branch",
@@ -224,7 +224,7 @@ const allowParameter = Type.Object(
 );
 
 /** The granted scopes, undefined for a read-only call, or the reason to refuse. */
-export function writeScopes(
+function writeScopes(
   writes: unknown,
   allow: unknown,
 ): { scopes?: WriteScopes; error?: string } {
@@ -274,7 +274,7 @@ const granted = (scopes: WriteScopes) =>
 
 /** The one card line the owner reads: exactly the operations granted. */
 function scopeCardLine(scopes: WriteScopes) {
-  return `permite somente: ${granted(scopes)
+  return `allows only: ${granted(scopes)
     .map((name) => SCOPE_CARD[name])
     .join(", ")}`;
 }

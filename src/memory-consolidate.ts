@@ -68,7 +68,7 @@ type Complete = (
   signal: AbortSignal,
 ) => Promise<AssistantMessage>;
 
-export interface MemoryConsolidationDeps {
+interface MemoryConsolidationDeps {
   dir: string;
   store: Store;
   complete: Complete;
@@ -76,7 +76,7 @@ export interface MemoryConsolidationDeps {
   signal?: AbortSignal;
 }
 
-export interface MemoryConsolidationResult {
+interface MemoryConsolidationResult {
   status: "applied" | "noop" | "skipped";
   reason?:
     | "no_changes"

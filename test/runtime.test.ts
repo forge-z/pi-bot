@@ -420,7 +420,12 @@ test("boot sends one durable-task notice to each affected topic and skips delete
     const archived = app.durableTasks.create(deleted, "Archived goal");
     // Running when the process stops: a queued task would survive the restart.
     app.store.run("UPDATE durable_tasks SET state='running'");
-    await app.deleteConversation(deleted);
+    // An archive left on the volume by the removed web interface.
+    app.store.run(
+      "INSERT INTO conversation_lifecycle VALUES (?,?)",
+      deleted,
+      Date.now(),
+    );
 
     await app.close();
     app = await Runtime.open(options);
@@ -447,8 +452,8 @@ test("boot sends one durable-task notice to each affected topic and skips delete
       assert.equal(
         row.text,
         row.conversationId === topic
-          ? "2 tarefas interrompidas\nMotivo: reinício do serviço"
-          : `Tarefa ${otherTask.id.slice(0, 8)} interrompida\nMotivo: reinício do serviço`,
+          ? "2 tasks interrupted\nReason: service restart"
+          : `Task ${otherTask.id.slice(0, 8)} interrupted\nReason: service restart`,
       );
       assert.equal(row.status, "done");
       assert.equal(row.submissionId, null);
@@ -493,24 +498,17 @@ test("boot sends one durable-task notice to each affected topic and skips delete
   }
 });
 
-test("persisted in-flight actions and deliveries become uncertain, owner lock rejects second process", async () => {
+test("persisted in-flight deliveries become uncertain, owner lock rejects second process", async () => {
   const dir = await temp();
   const app = await Runtime.open({ dir, gateway });
   try {
     await assert.rejects(Runtime.open({ dir, gateway }), /already being held/);
-    app.store.run(
-      "INSERT INTO actions(id,conversationId,server,tool,args,state) VALUES ('a','1','mock','write','{}','running')",
-    );
     app.store.run(
       "INSERT INTO deliveries(id,chat,text,state) VALUES ('a','100','hello','sending')",
     );
     await app.close();
     const store = new Store(dir);
     try {
-      assert.equal(
-        store.get<{ state: string }>("SELECT state FROM actions")?.state,
-        "uncertain",
-      );
       assert.equal(
         store.get<{ state: string }>("SELECT state FROM deliveries")?.state,
         "uncertain",

@@ -295,7 +295,7 @@ function withEnv(
 /**
  * Jobs from config.yaml, then `ASYNC_JOB_MANIFESTS` on top. The same `tool`
  * in the env replaces the yaml entry. Invalid JSON still throws, and the
- * poller turns that into "manifesto inválido; desligado".
+ * poller turns that into "invalid manifest; turned off".
  */
 export function loadManifests(
   env: Record<string, string | undefined> = process.env,

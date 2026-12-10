@@ -16,7 +16,6 @@ import type { McpGateway } from "../src/mcp.js";
 import { PolicyError } from "../src/mcp.js";
 import { PendingJobs } from "../src/pending-jobs.js";
 import { retryableError, Runtime } from "../src/runtime.js";
-import { assertAppPurgeSafe } from "../src/conversation-trash.js";
 import { configureTelegram, TelegramPolling } from "../src/telegram-polling.js";
 import type { TelegramApi } from "../src/telegram-api.js";
 import type { TelegramUpdate } from "../src/telegram.js";
@@ -641,16 +640,6 @@ test("a database already migrated with holds returns to normal polling", async (
     }>("SELECT poll_attempts, delivery_attempts FROM pending_jobs WHERE id=2");
     assert.equal(kept?.poll_attempts, 9);
     assert.equal(kept?.delivery_attempts, 2);
-    store.db.exec(`
-      CREATE TABLE IF NOT EXISTS tasks (
-        id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
-        conversationId TEXT NOT NULL, kind TEXT NOT NULL, schedule TEXT NOT NULL,
-        timezone TEXT NOT NULL, enabled INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS task_runs (
-        id TEXT PRIMARY KEY, taskId TEXT NOT NULL, scheduledAt INTEGER NOT NULL,
-        state TEXT NOT NULL DEFAULT 'pending', requestId TEXT NOT NULL UNIQUE);
-    `);
-    assert.doesNotThrow(() => assertAppPurgeSafe(store, "conv"));
   } finally {
     jobs.close();
     store.db.close();

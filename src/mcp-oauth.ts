@@ -188,10 +188,7 @@ export function executorCredentialUrl(credential?: McpOauthCredential) {
 }
 
 /** Non-secret identity of the verified scoped grant for this exact endpoint. */
-export function executorGrantBinding(
-  url: string,
-  credential?: McpOauthCredential,
-) {
+function executorGrantBinding(url: string, credential?: McpOauthCredential) {
   if (
     executorCredentialUrl(credential) !== url ||
     !credential?.connectionId ||
@@ -413,7 +410,7 @@ function oauthStateMatches(
   return timingSafeEqual(left, right);
 }
 
-export function accessTokenFresh(
+function accessTokenFresh(
   credential: McpOauthCredential | undefined,
   now: number,
   skewMs = 60_000,

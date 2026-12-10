@@ -17,32 +17,32 @@ export const MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
 /** Per-entry uncompressed:compressed ratio accepted before the inflate is aborted. */
 export const MAX_EXTRACT_RATIO = 100;
 /** One hostile or pathological document can never occupy the daemon for longer. */
-export const DOCUMENT_EXTRACT_TIMEOUT_MS = 10_000;
+const DOCUMENT_EXTRACT_TIMEOUT_MS = 10_000;
 
 export const PDF_DOCUMENT_TOO_LARGE =
-  "o PDF passa do limite de 10 MiB (10485760 bytes)";
+  "the PDF is over the 10 MiB (10485760 bytes) limit";
 export const OFFICE_DOCUMENT_TOO_LARGE =
-  "o documento do Office passa do limite de 1 MiB (1048576 bytes)";
+  "the Office document is over the 1 MiB (1048576 bytes) limit";
 export const PDF_DOCUMENT_SCANNED =
-  "este PDF parece ser uma imagem digitalizada e não tem texto para eu ler; envie prints das páginas ou o texto, por favor";
+  "this PDF looks like a scanned image and has no text for me to read; please send screenshots of the pages or the text";
 export const DOCUMENT_EXTRACTION_FAILED =
-  "não consegui extrair o texto deste documento";
-export const DOCUMENT_EXTRACTION_TIMEOUT =
-  "a extração do texto deste documento passou do tempo limite";
+  "I could not extract the text of this document";
+const DOCUMENT_EXTRACTION_TIMEOUT =
+  "extracting the text of this document timed out";
 export const DOCUMENT_OFFICE_INVALID =
-  "não consegui ler a estrutura deste documento do Office";
+  "I could not read the structure of this Office document";
 export const DOCUMENT_OFFICE_TOO_MANY_ENTRIES =
-  "o documento do Office tem partes demais para eu ler com segurança";
+  "the Office document has too many parts for me to read safely";
 export const DOCUMENT_OFFICE_UNSAFE =
-  "o documento do Office expande além do limite de segurança";
-export const DOCUMENT_UNSUPPORTED =
-  "o arquivo não é um PDF nem um documento do Office legível";
+  "the Office document expands beyond the safety limit";
+const DOCUMENT_UNSUPPORTED =
+  "the file is neither a PDF nor a readable Office document";
 
-export type ExtractableDocumentInfo = {
+type ExtractableDocumentInfo = {
   fileName?: string;
   mimeType?: string;
 };
-export type ExtractableDocumentVerdict =
+type ExtractableDocumentVerdict =
   | {
       ok: true;
       kind: "pdf" | "office";
@@ -256,7 +256,7 @@ function keep(text: string, max: number) {
 }
 
 function truncationNotice(kept: number, chars: number) {
-  return `[aviso: conteúdo truncado; mantidos os primeiros ${kept} de ${chars} caracteres]`;
+  return `[notice: content truncated; kept the first ${kept} of ${chars} characters]`;
 }
 
 /**

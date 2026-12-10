@@ -28,11 +28,11 @@
  *   CDN host.
  */
 
-export const AGENT_API_BASE = "https://api.whatsapp.com/agent/v1";
+const AGENT_API_BASE = "https://api.whatsapp.com/agent/v1";
 /** Longest long-poll hold the platform accepts, in seconds. */
 export const MAX_POLL_SECONDS = 25;
 
-export type AgentErrorKind =
+type AgentErrorKind =
   /** 401, or a key the platform rejects. Stop; retrying never helps. */
   | "auth"
   /** 403: not the agent's creator, or not allowed. Not sent. */
@@ -61,8 +61,7 @@ export class AgentApiError extends Error {
   }
 }
 
-export type AgentMediaKind =
-  "image" | "sticker" | "audio" | "video" | "document";
+type AgentMediaKind = "image" | "sticker" | "audio" | "video" | "document";
 
 export interface AgentInboundMedia {
   kind: AgentMediaKind;
@@ -92,12 +91,12 @@ export interface AgentInbound {
   quotedId?: string;
 }
 
-export interface AgentUpdates {
+interface AgentUpdates {
   nextOffset: number;
   messages: AgentInbound[];
 }
 
-export interface AgentMediaInfo {
+interface AgentMediaInfo {
   url: string;
   mimeType?: string;
   sha256?: string;
@@ -259,7 +258,7 @@ function collectMessages(body: Record<string, unknown>) {
   return raw.map(parseInbound).filter((item): item is AgentInbound => !!item);
 }
 
-export interface AgentApiOptions {
+interface AgentApiOptions {
   token: string;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
@@ -490,7 +489,7 @@ export class AgentApi {
 }
 
 /** What one setup-time request says about a key. */
-export type AgentKeyCheck =
+type AgentKeyCheck =
   /** The platform answered 2xx: the key is accepted. */
   | "ok"
   /** 401, or the rejected-key signal (400/100 on `/updates`, ASSUMED). */

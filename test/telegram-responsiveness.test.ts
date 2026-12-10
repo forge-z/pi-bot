@@ -61,8 +61,6 @@ test("responde aviso de pedido em andamento quando turno está ocupado (sem spam
       f.app as unknown as { activeToolStarts: Map<string, number> }
     ).activeToolStarts.set(convId, startTime);
 
-    assert.equal(f.app.isTurnBusyWithTool(convId), true);
-
     const polling = new TelegramPolling(
       f.app,
       {

@@ -44,7 +44,7 @@ class CachedSchemaValidator implements jsonSchemaValidator {
   }
 }
 
-export type McpServerMode = "direct" | "deferred";
+type McpServerMode = "direct" | "deferred";
 export interface McpConfig {
   name: string;
   url: string;
