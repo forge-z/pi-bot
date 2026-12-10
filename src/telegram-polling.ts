@@ -36,9 +36,11 @@ export const cleanCommands = [
   { command: "compact", description: "Compact this topic's history" },
   { command: "memory", description: "Show saved memory" },
   { command: "forget", description: "Remove matching memory lines" },
+  { command: "queue", description: "Queue a message for the next turn" },
   { command: "status", description: "Model, usage, MCPs, run, and version" },
   { command: "receipt", description: "Show the turn receipt" },
   { command: "telemetry", description: "Show turn telemetry" },
+  { command: "job", description: "Show the latest async job in this topic" },
   { command: "approvals", description: "Reads that are always allowed" },
   { command: "revoke", description: "Remove an always-allowed read" },
   { command: "help", description: "Help" },
@@ -161,7 +163,9 @@ export class TelegramPolling {
                 ? { message_thread_id: options.messageThreadId }
                 : {}),
             },
-            signal,
+            options?.signal
+              ? AbortSignal.any([signal, options.signal])
+              : signal,
           ),
         react: (chat, messageId) =>
           api.call(

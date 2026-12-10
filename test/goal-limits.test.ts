@@ -488,6 +488,50 @@ test("a goal ends at its explicit end time with exactly one notification naming 
   }
 });
 
+test("a goal that expires before its first check still notifies once with deterministic requestId", async () => {
+  const f = await fixture();
+  try {
+    const saved = await f.send(
+      "/goal avise quando chover a cada 60 minutos por 2 horas",
+    );
+    assert.match(saved.at(-1)!, /until \d{4}-\d{2}-\d{2}/);
+    let goal = f.generic()[0]!;
+    assert.equal(goal.goalAttempts, 0);
+    assert.equal(f.goalRuns().length, 0);
+
+    // Expire before any check ever ran.
+    f.app.store.run(
+      "UPDATE tasks SET goalEndAt=? WHERE id=?",
+      Date.now() - 1000,
+      goal.id,
+    );
+    await f.app.tasks.tick();
+    goal = f.generic()[0]!;
+    assert.equal(goal.goalState, "blocked");
+    assert.equal(goal.enabled, 0);
+    assert.equal(goal.goalAttempts, 0);
+    const messages = f.goalMessages();
+    assert.equal(
+      messages.length,
+      1,
+      "must notify once even with zero prior runs",
+    );
+    assert.match(messages[0]!.id, new RegExp(`goal-expired:${goal.id}`));
+    assert.match(messages[0]!.text, /Goal blocked/);
+    assert.match(messages[0]!.text, /expired/i);
+    assert.match(messages[0]!.text, /after 0 checks/);
+
+    await f.app.tasks.tick();
+    assert.equal(
+      f.goalMessages().length,
+      1,
+      "no second notification on next tick",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test("a bare date in the condition is not an end time and stays in the objective", () => {
   const command = objectiveCommand(
     "me avise quando a nota fiscal vencer 30/11 a cada 2 horas",

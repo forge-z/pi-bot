@@ -15,7 +15,6 @@ import {
   loadHarnessConfig,
 } from "./harness-config.js";
 import type { OutboundMedia } from "./outbound.js";
-import { TEXT_DOCUMENT_UNSUPPORTED } from "./text-document.js";
 import { mediaBytes } from "./whatsapp.js";
 import {
   AgentApi,
@@ -53,6 +52,8 @@ const SEND_PAUSE_MS = 30_000;
 
 const NOT_SUPPORTED =
   "I can read text, images, stickers and audio in this chat. This message type is not supported.";
+export const WHATSAPP_AGENT_ATTACHMENT_UNSUPPORTED =
+  "Attachment received, but I can't read this file type on WhatsApp. I can read images, voice messages, and stickers.";
 
 /** Last four characters of the opaque id, for logs. */
 function maskAgentUser(id: string) {
@@ -502,10 +503,10 @@ export class WhatsAppAgentGateway implements Channel {
       media.kind === "image" ||
       media.kind === "sticker" ||
       (media.kind === "document" && IMAGE_DOCUMENT.test(media.mimeType ?? ""));
-    // The turn has no slot for video or other files: the same notice the
-    // WhatsApp Web channel sends, and no media budget spent.
+    // The turn has no slot for video or other files: send the WhatsApp Agent
+    // Platform notice and spend no media budget.
     if (!asImage && media.kind !== "audio")
-      return this.notice(message, TEXT_DOCUMENT_UNSUPPORTED);
+      return this.notice(message, WHATSAPP_AGENT_ATTACHMENT_UNSUPPORTED);
     let file: { data: Buffer; mimeType: string };
     try {
       file = await this.fetchMedia(media);

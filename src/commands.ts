@@ -366,11 +366,17 @@ function featureLabel(
     : feature.modelId;
 }
 
-/** Whether the chat model reads images. A setup probe beats the catalog default. */
-export function chatSeesImages(app: Runtime) {
-  const probed = app.settings.setup()?.chatVision;
-  if (probed !== undefined) return probed;
-  const choice = app.settings.defaults();
+/** Whether the chat model reads images. A setup probe beats the catalog default for that model. */
+export function chatSeesImages(
+  app: Runtime,
+  choice: { provider: string; modelId: string } = app.settings.defaults(),
+) {
+  const setup = app.settings.setup();
+  if (
+    setup?.chatVision !== undefined &&
+    (!setup.modelId || setup.modelId === choice.modelId)
+  )
+    return setup.chatVision;
   const model = app.models.getModel(choice.provider, choice.modelId);
   return Boolean(model?.input?.includes("image"));
 }
@@ -412,7 +418,7 @@ export async function commandStatus(
   return [
     "Models:",
     `Text: ${settings.modelId} · Effort: ${settings.effort}`,
-    `Vision: ${featureLabel(functions.vision, chatSeesImages(app) ? "same as chat" : "off")}`,
+    `Vision: ${featureLabel(functions.vision, chatSeesImages(app, settings) ? "same as chat" : "off")}`,
     `Audio: ${featureLabel(functions.audio, "off")}`,
     `Memory: ${app.memoryStatusLine()}`,
     "",

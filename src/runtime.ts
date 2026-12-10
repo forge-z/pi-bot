@@ -734,10 +734,12 @@ export class Runtime {
     this.turnHeartbeats.set(conversationId, stop);
   }
 
-  /** Turn start for the heartbeat, whatever tool happens to be running. */
+  /** Turn start for the heartbeat, plus any running tool progress. */
   private turnCallState(conversationId: string): LongCallState | undefined {
     const startedAt = this.activeTurnStarts.get(conversationId);
-    return startedAt === undefined ? undefined : { startedAt };
+    if (startedAt === undefined) return undefined;
+    const progress = this.longToolState(conversationId)?.progress;
+    return progress ? { startedAt, progress } : { startedAt };
   }
 
   private stopTurnHeartbeat(conversationId: string) {

@@ -13,8 +13,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import lockfile from "proper-lockfile";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { readConfig, SetupRequiredError } from "../src/config.js";
-import { TEXT_DOCUMENT_UNSUPPORTED } from "../src/text-document.js";
+import { probePng } from "../src/vision.js";
 import {
   ChannelNotSent,
   ChannelOffline,
@@ -3140,7 +3142,8 @@ test("video and non-image documents get the Telegram notice and do not start a t
     sentIds: new Set(),
   });
   assert.equal(video?.unsupported, true);
-  assert.equal(video?.text, TEXT_DOCUMENT_UNSUPPORTED);
+  assert.match(video?.text ?? "", /images and voice/i);
+  assert.doesNotMatch(video?.text ?? "", /PDF|Office|Leio arquivos/);
   assert.equal((video?.text ?? "").includes("look"), false);
   const pdf = admitWhatsAppMessage({
     raw: {
@@ -3193,7 +3196,8 @@ test("video and non-image documents get the Telegram notice and do not start a t
     const notice = app.store.get<Delivery>(
       "SELECT * FROM deliveries WHERE id LIKE 'whatsapp:unsupported:%'",
     );
-    assert.match(notice?.text ?? "", /Leio arquivos de texto/);
+    assert.match(notice?.text ?? "", /images and voice/i);
+    assert.doesNotMatch(notice?.text ?? "", /PDF|Office|Leio arquivos/);
     assert.equal(notice?.parseMode, null);
   } finally {
     await gateway.close();
@@ -3277,18 +3281,18 @@ test("a failed approval decision does not consume the reply", async () => {
       messageId: "decide-1",
       text: "1",
     });
-    assert.equal(app.store.all("SELECT requestId FROM requests").length, 1);
+    assert.equal(app.store.all("SELECT requestId FROM requests").length, 0);
     assert.ok(
       app.store.get(
         "SELECT 1 FROM meta WHERE key=?",
         `whatsapp:approval:${id}`,
       ),
     );
-    assert.equal(
-      app.store.get(
-        "SELECT 1 FROM deliveries WHERE id LIKE 'whatsapp:approval-error:%'",
-      ),
-      undefined,
+    assert.match(
+      app.store.get<Delivery>(
+        "SELECT * FROM deliveries WHERE id LIKE 'whatsapp:approval-error:%'",
+      )?.text ?? "",
+      /decision did not finish/i,
     );
     mode = "expired";
     await acceptWhatsAppMessage(app, {
@@ -3298,7 +3302,7 @@ test("a failed approval decision does not consume the reply", async () => {
       messageId: "decide-2",
       text: "1",
     });
-    assert.equal(app.store.all("SELECT requestId FROM requests").length, 2);
+    assert.equal(app.store.all("SELECT requestId FROM requests").length, 0);
     assert.equal(
       app.store.get(
         "SELECT 1 FROM meta WHERE key=?",
@@ -4157,6 +4161,291 @@ test("WhatsApp downloads a URL attachment only from an allowed host, within the 
     );
   } finally {
     await gateway.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("WhatsApp numbered resume approval records MCP outcome, formats detail, and clears approval meta", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-resume-outcome-"));
+  const app = await Runtime.open({
+    dir,
+    mode: "demo",
+    gateway: { catalog: async () => [] },
+  });
+  const recorded: Array<{ id: string; deliverReply?: boolean }> = [];
+  app.recordMcpOutcome = async (call, options) => {
+    recorded.push({ id: call.id, deliverReply: options?.deliverReply });
+  };
+  const callRow = {
+    id: "call-resume-1",
+    conversationId: "",
+    server: "executor",
+    tool: "execute",
+    args: "{}",
+    state: "done" as const,
+    result: JSON.stringify({
+      structuredContent: {
+        status: "completed",
+        result: { ok: true },
+      },
+    }),
+    binding: "executor",
+    updatedAt: Date.now(),
+  };
+  app.mcpCalls = {
+    decide: async (_conversationId: string, interactionId: string) => {
+      app.store.run(
+        "UPDATE mcp_interactions SET state='accepted' WHERE id=?",
+        interactionId,
+      );
+      return {
+        id: interactionId,
+        callId: callRow.id,
+        conversationId: callRow.conversationId,
+        server: "executor",
+        kind: "resume",
+        payload: "{}",
+        state: "accepted",
+        response: "{}",
+      };
+    },
+    list: () => [callRow],
+    close: async () => {},
+  } as unknown as McpCalls;
+  try {
+    const id = await app.create("WhatsApp");
+    callRow.conversationId = id;
+    bindChannelChat(app.store, "whatsapp", JID, id);
+    mcpTables(app.store);
+    app.store.run(
+      "INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt) VALUES (?,?,?,?,?,?,?,?,?)",
+      callRow.id,
+      id,
+      callRow.server,
+      callRow.tool,
+      callRow.args,
+      "paused",
+      callRow.result,
+      callRow.binding,
+      callRow.updatedAt,
+    );
+    app.store.run(
+      "INSERT INTO mcp_interactions VALUES (?,?,?,?,?,?,?,?)",
+      "int-resume-1",
+      callRow.id,
+      id,
+      "executor",
+      "resume",
+      JSON.stringify({
+        requestId: "req-1",
+        expiresAt: Date.now() + 60_000,
+        invocation: {
+          app: "mail",
+          tool: "send",
+          input: { to: "alice@example.test", subject: "Hi", body: "Hello" },
+        },
+        elicitation: {
+          mode: "form",
+          message: "Send?",
+          requestedSchema: { type: "object", properties: {} },
+        },
+      }),
+      "pending",
+      null,
+    );
+    app.store.run(
+      "INSERT INTO meta VALUES (?,?)",
+      "telegram:approval-at:int-resume-1",
+      String(Date.now()),
+    );
+    app.store.run(
+      "INSERT INTO meta VALUES (?,?)",
+      "telegram:approval-reminded:int-resume-1",
+      String(Date.now()),
+    );
+    queueWhatsappApprovals(app);
+    app.store.run(
+      "UPDATE deliveries SET state='sent' WHERE id LIKE 'whatsapp:approval:int-resume-1:%'",
+    );
+    assert.equal(await takeNumberedApproval(app, id, JID, "1"), true);
+    assert.deepEqual(recorded, [{ id: callRow.id, deliverReply: true }]);
+    const reply = app.store.get<Delivery>(
+      "SELECT * FROM deliveries WHERE id LIKE 'whatsapp:approval-result:int-resume-1%'",
+    );
+    assert.match(reply?.text ?? "", /MCP state: done/);
+    assert.match(reply?.text ?? "", /Executor finished successfully\./);
+    assert.equal(
+      app.store.get(
+        "SELECT 1 FROM meta WHERE key='telegram:approval-at:int-resume-1'",
+      ),
+      undefined,
+    );
+    assert.equal(
+      app.store.get(
+        "SELECT 1 FROM meta WHERE key='telegram:approval-reminded:int-resume-1'",
+      ),
+      undefined,
+    );
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("WhatsApp numbered menus expire after 15 minutes and a later digit becomes a normal message", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-menu-ttl-"));
+  const app = await Runtime.open({
+    dir,
+    mode: "demo",
+    gateway: { catalog: async () => [] },
+  });
+  const chat = "15550006666@s.whatsapp.net";
+  try {
+    await acceptWhatsAppMessage(app, whatsappText(chat, "ttl-1", "/thinking"));
+    const id = app.store.get<{ conversationId: string }>(
+      "SELECT conversationId FROM channel_chats WHERE channel='whatsapp' AND chatId=?",
+      chat,
+    )!.conversationId;
+    const saved = app.store.get<{ value: string }>(
+      "SELECT value FROM meta WHERE key=?",
+      `whatsapp:menu:${id}`,
+    );
+    assert.ok(saved, "menu should be saved in meta");
+    const parsed = JSON.parse(saved.value) as { expiresAt?: number };
+    assert.equal(typeof parsed.expiresAt, "number");
+    assert.ok(
+      parsed.expiresAt! >= Date.now() + 14 * 60_000 &&
+        parsed.expiresAt! <= Date.now() + 16 * 60_000,
+    );
+    app.store.run(
+      "UPDATE meta SET value=? WHERE key=?",
+      JSON.stringify({ ...parsed, expiresAt: Date.now() - 1000 }),
+      `whatsapp:menu:${id}`,
+    );
+    await acceptWhatsAppMessage(app, whatsappText(chat, "ttl-2", "1"));
+    assert.equal(
+      app.store.all("SELECT requestId FROM requests").length,
+      1,
+      "expired menu must let a numeric reply pass through as a normal message",
+    );
+    assert.equal(
+      app.store.get("SELECT 1 FROM meta WHERE key=?", `whatsapp:menu:${id}`),
+      undefined,
+    );
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("WhatsApp Baileys warns the user in English when media download fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-dl-fail-"));
+  const harness = socketHarness();
+  const seen: InboundMessage[] = [];
+  const gateway = new WhatsAppGateway({
+    sessionDir: join(dir, "auth"),
+    allowed: [OWNER],
+    onMessage: async (message) => {
+      seen.push(message);
+    },
+    downloadMedia: async () => {
+      throw new Error("socket closed mid-download");
+    },
+    socketFactory: () => harness.socket,
+  });
+  try {
+    await gateway.start();
+    harness.open();
+    harness.upsert({
+      key: { remoteJid: JID, id: "img-fail-1", fromMe: false },
+      message: { imageMessage: { mimetype: "image/jpeg" } },
+    });
+    await tick();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.unsupported, true);
+    assert.match(seen[0]?.text ?? "", /couldn't download/i);
+  } finally {
+    await gateway.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("WhatsApp image caption starting with /queue keeps the attachment instead of running the command", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-caption-cmd-"));
+  const models = createModels();
+  models.setProvider(
+    fauxProvider({
+      models: [{ id: "faux-1", reasoning: true, input: ["text", "image"] }],
+    }).provider,
+  );
+  const app = await Runtime.open({
+    dir,
+    mode: "demo",
+    models,
+    gateway: { catalog: async () => [] },
+  });
+  const chat = "15550007777@s.whatsapp.net";
+  try {
+    await acceptWhatsAppMessage(app, {
+      channel: "whatsapp",
+      chatId: chat,
+      senderId: chat,
+      messageId: "cap-queue-1",
+      text: "/queue explain this picture",
+      image: { data: probePng(), mimeType: "image/png" },
+    });
+    const req = app.store.get<{ text: string }>(
+      "SELECT text FROM requests WHERE requestId='wa:cap-queue-1'",
+    );
+    assert.match(req?.text ?? "", /\/queue explain this picture/);
+    assert.match(req?.text ?? "", /\[image/);
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("WhatsApp image routing and header use the conversation model rather than defaults", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-wa-img-model-"));
+  const models = createModels();
+  models.setProvider(
+    fauxProvider({
+      models: [
+        { id: "faux-1", reasoning: true, input: ["text"] },
+        { id: "faux-2", reasoning: true, input: ["text", "image"] },
+      ],
+    }).provider,
+  );
+  const app = await Runtime.open({
+    dir,
+    mode: "demo",
+    models,
+    gateway: { catalog: async () => [] },
+  });
+  const chat = "15550008888@s.whatsapp.net";
+  try {
+    const id = await app.create("WhatsApp");
+    bindChannelChat(app.store, "whatsapp", chat, id);
+    await app.settings.saveConversation(id, {
+      provider: "faux",
+      modelId: "faux-2",
+      effort: "low",
+    });
+    await acceptWhatsAppMessage(app, {
+      channel: "whatsapp",
+      chatId: chat,
+      senderId: chat,
+      messageId: "img-model-1",
+      text: "describe",
+      image: { data: probePng(), mimeType: "image/png" },
+    });
+    const req = app.store.get<{ text: string }>(
+      "SELECT text FROM requests WHERE requestId='wa:img-model-1'",
+    );
+    assert.match(req?.text ?? "", /"model":"faux\/faux-2"/);
+    assert.doesNotMatch(req?.text ?? "", /no model reads images/);
+  } finally {
+    await app.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

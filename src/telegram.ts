@@ -1022,13 +1022,13 @@ export class Telegram {
               user,
               chat,
               message.text ?? text,
-              image?.fileId ?? document?.fileId,
+              image?.fileId ?? voice?.fileId ?? document?.fileId,
             ]
           : [
               user,
               chat,
               message.text ?? text,
-              image?.fileId ?? document?.fileId,
+              image?.fileId ?? voice?.fileId ?? document?.fileId,
               messageThreadId,
             ],
       ),
@@ -1179,11 +1179,18 @@ export class Telegram {
     ).then(
       (response) => {
         tracked.accepting = false;
+        tracked.conversationId =
+          response &&
+          typeof response === "object" &&
+          "conversationId" in response &&
+          typeof response.conversationId === "string"
+            ? response.conversationId
+            : undefined;
         tracked.normal =
           !!response &&
           typeof response === "object" &&
-          "kind" in response &&
-          response.kind === "message";
+          "control" in response &&
+          response.control === false;
         if (!tracked.normal) stopTyping();
         else this.typing.check();
         return response;
@@ -1300,6 +1307,9 @@ export class Telegram {
       fingerprint,
     );
     if (
+      !image &&
+      !voice &&
+      !document &&
       text !== "/crons" &&
       acceptCronReply(this.app, owner, update.message!, update.update_id)
     ) {
@@ -1358,9 +1368,10 @@ export class Telegram {
     incoming?: TelegramUpdate["message"],
     document?: DocumentRef,
   ) {
+    const hasAttachment = Boolean(image || voice || document);
     // /new has to run before ensure(): a stuck topic receipt throws there, which is
     // the case this command exists to leave behind. It does not rewrite into /topics.
-    if (/^\/new(?:\s|$)/.test(text)) {
+    if (!hasAttachment && /^\/new(?:\s|$)/.test(text)) {
       try {
         const created = await this.app.telegramChats.startFresh(owner);
         queueControl(
@@ -1389,7 +1400,7 @@ export class Telegram {
     let id: string;
     let goalCheck: GoalCheckAuthority | undefined;
     try {
-      if (/^\/goal\s+check(?:\s|$)/.test(text)) {
+      if (!hasAttachment && /^\/goal\s+check(?:\s|$)/.test(text)) {
         // A manual check cannot acquire a conversation (or a newer grant)
         // while waiting for ensure or the OAuth paste check.
         const route = this.controlRoute(owner);
@@ -1437,12 +1448,18 @@ export class Telegram {
       reply(oauthPaste.message);
       return { conversationId: id, control: true };
     }
+    let control = true;
     try {
-      const command = /^\/([a-z]+)(?:\s|$)/.exec(text)?.[1];
+      const rawCommand = /^\/([a-z]+)(?:\s|$)/.exec(text)?.[1];
+      const command = hasAttachment
+        ? rawCommand === "stop"
+          ? "stop"
+          : undefined
+        : rawCommand;
       // /queue: while a turn runs, the message waits for its own turn; with
       // nothing busy it falls through as a normal message, prefix removed.
       const queueBody =
-        command === "queue" && !image && !voice
+        command === "queue" && !hasAttachment
           ? text.slice("/queue".length).trim()
           : undefined;
       if (queueBody !== undefined) {
@@ -1467,7 +1484,7 @@ export class Telegram {
         }
         text = queueBody;
       }
-      if (command === "model" || command === "thinking") {
+      if (!hasAttachment && (command === "model" || command === "thinking")) {
         await openModelMenu(
           this.app,
           owner,
@@ -1475,8 +1492,9 @@ export class Telegram {
           updateId,
           command === "thinking",
         );
-      } else if (text === "/crons") openCronMenu(this.app, owner, id, updateId);
-      else if (command === "goal")
+      } else if (!hasAttachment && text === "/crons")
+        openCronMenu(this.app, owner, id, updateId);
+      else if (!hasAttachment && command === "goal")
         await commandGoal(
           this.app,
           id,
@@ -1492,7 +1510,7 @@ export class Telegram {
             reply,
           },
         );
-      else if (text === "/status") {
+      else if (!hasAttachment && text === "/status") {
         // The command menu is registered once per deployment; this reloads it.
         await this.onReload?.(owner.chat);
         reply(
@@ -1507,13 +1525,13 @@ export class Telegram {
             "Automatic compaction: this conversation's active model and effort.",
           ].join("\n"),
         );
-      } else if (text === "/memory") {
+      } else if (!hasAttachment && text === "/memory") {
         this.app.telegramChats.authorize(id, owner);
         reply(this.app.showMemory());
-      } else if (command === "forget") {
+      } else if (!hasAttachment && command === "forget") {
         this.app.telegramChats.authorize(id, owner);
         reply(this.app.forgetMemory(text.slice("/forget".length).trim()));
-      } else if (command === "receipt") {
+      } else if (!hasAttachment && command === "receipt") {
         reply(
           commandReceipt(
             this.app,
@@ -1522,7 +1540,7 @@ export class Telegram {
             text.slice("/receipt".length).trim(),
           ),
         );
-      } else if (command === "telemetry") {
+      } else if (!hasAttachment && command === "telemetry") {
         this.app.commands.authorize(id, { source: "telegram", ...owner });
         reply(
           commandTelemetry(
@@ -1530,9 +1548,13 @@ export class Telegram {
             text.slice("/telemetry".length).trim(),
           ),
         );
-      } else if (command === "approvals" && text === "/approvals") {
+      } else if (
+        !hasAttachment &&
+        command === "approvals" &&
+        text === "/approvals"
+      ) {
         reply(commandApprovals(this.app, id, { source: "telegram", ...owner }));
-      } else if (command === "revoke") {
+      } else if (!hasAttachment && command === "revoke") {
         reply(
           commandRevoke(
             this.app,
@@ -1541,7 +1563,7 @@ export class Telegram {
             text.slice("/revoke".length).trim(),
           ),
         );
-      } else if (command === "compact") {
+      } else if (!hasAttachment && command === "compact") {
         const instructions = text.slice("/compact".length).trim();
         reply(
           await this.app.compactConversation(
@@ -1549,15 +1571,15 @@ export class Telegram {
             instructions ? instructions : undefined,
           ),
         );
-      } else if (text === "/resume") {
+      } else if (!hasAttachment && text === "/resume") {
         // Dismiss uncertain MCP first, then continue a crash-parked task.
         // One reply covers whichever of those was actually pending.
         const cleared = this.app.telegramChats.reload(owner);
         const resumed = await this.app.resumeParked(id);
         reply(resumeReport(cleared, resumed));
-      } else if (text === "/job") {
+      } else if (!hasAttachment && text === "/job") {
         reply(commandJob(this.app, id, { source: "telegram", ...owner }));
-      } else if (command === "proactivity") {
+      } else if (!hasAttachment && command === "proactivity") {
         reply(
           commandProactivity(
             this.app,
@@ -1566,8 +1588,10 @@ export class Telegram {
             text.slice("/proactivity".length),
           ),
         );
-      } else if (text === "/help" || text === "/start") reply(CLEAN_HELP);
+      } else if (!hasAttachment && (text === "/help" || text === "/start"))
+        reply(CLEAN_HELP);
       else if (
+        !hasAttachment &&
         text.startsWith("/") &&
         !text.startsWith("//") &&
         command !== "stop"
@@ -1585,7 +1609,9 @@ export class Telegram {
           this.app.settings.markModelNoticeShown(id);
           reply(notice);
         }
-        const isCommand = text.startsWith("/") && !text.startsWith("//");
+        const isCommand =
+          (!hasAttachment && text.startsWith("/") && !text.startsWith("//")) ||
+          command === "stop";
         if (
           !isCommand &&
           this.app.isTurnBusy(id) &&
@@ -1600,7 +1626,9 @@ export class Telegram {
           );
           void this.flush();
         }
-        const picture = image ? await this.pictureTurn(image, text) : undefined;
+        const picture = image
+          ? await this.pictureTurn(image, text, id)
+          : undefined;
         const spoken = voice ? await this.transcribeVoice(voice) : undefined;
         const read = document
           ? await this.readTextDocument(document, incoming?.caption?.trim())
@@ -1627,7 +1655,7 @@ export class Telegram {
               replied.text ?? replied.caption ?? "",
             );
         }
-        const commandTurn = text.startsWith("/") && !text.startsWith("//");
+        const commandTurn = isCommand;
         const prefix =
           commandTurn || !incoming
             ? ""
@@ -1652,6 +1680,7 @@ export class Telegram {
           { source: "telegram", ...owner },
           picture?.images,
         );
+        control = command === "stop";
       }
     } catch (error) {
       // Temporary service state: polling keeps the receipt pending and retries.
@@ -1660,12 +1689,7 @@ export class Telegram {
         reply(error.message);
       else throw error;
     }
-    return { conversationId: id, control: text.startsWith("/") };
-  }
-  /** Id of the chat model serving this turn, for the origin header. */
-  private chatModelId() {
-    const choice = this.app.settings.defaults();
-    return `${choice.provider}/${choice.modelId}`;
+    return { conversationId: id, control };
   }
   /**
    * Routes one image: a native part when the chat model reads it, a separate vision
@@ -1674,21 +1698,23 @@ export class Telegram {
   private async pictureTurn(
     image: ImageRef,
     caption: string,
+    conversationId: string,
   ): Promise<{ images?: TelegramImage[]; text: string }> {
     const { vision, imageMode } = resolveFunctions(
       process.env,
       this.app.settings.setup(),
       this.app.settings.setupKeys(),
     );
+    const choice = await this.app.settings.conversation(conversationId);
     const native =
       imageMode === "native" ||
-      (imageMode === "auto" && chatSeesImages(this.app));
+      (imageMode === "auto" && chatSeesImages(this.app, choice));
     if (native) {
       const loaded = await this.loadImage(image);
       if (Array.isArray(loaded))
         return {
           images: loaded,
-          text: `${originHeader("image", { origin: "image", model: this.chatModelId() })}\n${caption}`,
+          text: `${originHeader("image", { origin: "image", model: `${choice.provider}/${choice.modelId}` })}\n${caption}`,
         };
       return {
         text: `${originHeader("image", { origin: "image", error: loaded.error })}\n${caption}`,

@@ -17,7 +17,10 @@ import {
   type InboundMessage,
 } from "./channel.js";
 import type { OutboundMedia } from "./outbound.js";
-import { TEXT_DOCUMENT_UNSUPPORTED } from "./text-document.js";
+
+/** Notice for attachments Baileys cannot read (it reads images and voice messages). */
+export const WHATSAPP_ATTACHMENT_UNSUPPORTED =
+  "Attachment received, but I can't read this file type on WhatsApp. I can read images and voice messages.";
 
 /** Baileys `DisconnectReason.loggedOut`. The session must be paired again. */
 const WHATSAPP_LOGGED_OUT = 401;
@@ -520,7 +523,7 @@ export function admitWhatsAppMessage(input: {
       chatId,
       senderId: sender,
       messageId,
-      text: TEXT_DOCUMENT_UNSUPPORTED,
+      text: WHATSAPP_ATTACHMENT_UNSUPPORTED,
       unsupported: true,
       ...(aliases.length ? { aliases } : {}),
     };
@@ -1318,9 +1321,11 @@ export class WhatsAppGateway implements Channel {
       quiet: this.options.quiet,
     };
     // Groups and unknown numbers are refused before any download or LID write.
-    if (!admitWhatsAppMessage({ ...identity, pendingMedia: true })) return;
+    const preview = admitWhatsAppMessage({ ...identity, pendingMedia: true });
+    if (!preview) return;
     this.noteKey(raw.key);
     let media: { data: Uint8Array; mimeType: string } | undefined;
+    let downloadFailed = false;
     const body = unwrap(raw.message);
     const kind = mediaKind(body);
     if (kind && kind !== "unsupported") {
@@ -1331,11 +1336,23 @@ export class WhatsAppGateway implements Channel {
         )(raw);
         if (media && !media.mimeType)
           media = { ...media, mimeType: mimeOf(body, kind) };
-      } catch {
+        if (!media) downloadFailed = true;
+      } catch (error) {
         media = undefined;
+        downloadFailed = true;
+        const detail = error instanceof Error ? error.message : "unknown";
+        console.warn(
+          `WhatsApp: media download failed (${maskLogText(detail)}).`,
+        );
       }
     }
-    const message = admitWhatsAppMessage({ ...identity, media });
+    const message = downloadFailed
+      ? {
+          ...preview,
+          text: "I couldn't download that attachment. Please send it again.",
+          unsupported: true,
+        }
+      : admitWhatsAppMessage({ ...identity, media });
     if (!message) return;
     if (!message.unsupported) void this.typing(message.chatId).catch(() => {});
     try {

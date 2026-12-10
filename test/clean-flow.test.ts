@@ -2872,3 +2872,157 @@ test("a returned tool error marked uncertain does not notify, and the reply stil
     await f.close();
   }
 });
+
+test("Telegram photo or document caption starting with /command keeps the attachment as a normal turn", async () => {
+  const f = await fixture();
+  try {
+    await f.bot.receive({
+      update_id: 903001,
+      message: {
+        message_id: 903001,
+        from: { id: 42 },
+        chat: { id: -100123, type: "supergroup" },
+        message_thread_id: 11,
+        caption: "/help explain this screenshot",
+        photo: [
+          { file_id: "photo-cmd", width: 1280, height: 960, file_size: 50_000 },
+        ],
+      },
+    });
+    await f.bot.flush();
+    const id = f.app.telegramChats.selection(f.owner)!;
+    await (await f.app.conversation(id)).waitForIdle(context);
+    const photoText = await lastUserText(f);
+    assert.match(photoText, /\/help explain this screenshot/);
+    assert.match(photoText, /\[image/);
+
+    const beforeDocViews = f.views.length;
+    await f.bot.receive({
+      update_id: 903002,
+      message: {
+        message_id: 903002,
+        from: { id: 42 },
+        chat: { id: -100123, type: "supergroup" },
+        message_thread_id: 11,
+        caption: "/status",
+        document: {
+          file_id: "doc-cmd",
+          file_name: "notes.txt",
+          mime_type: "text/plain",
+          file_size: 12,
+        },
+      },
+    });
+    await f.bot.flush();
+    const docViews = f.views
+      .slice(beforeDocViews)
+      .map((v) => v.text)
+      .join("\n");
+    assert.doesNotMatch(docViews, /Models:/);
+    const docRequest = f.app.store.get<{ text: string }>(
+      "SELECT text FROM requests WHERE requestId='telegram:903002'",
+    );
+    assert.match(docRequest?.text ?? "", /notes\.txt/);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Telegram voice fingerprint includes voice.fileId", async () => {
+  const f = await fixture();
+  try {
+    await f.bot.receive({
+      update_id: 903010,
+      message: {
+        message_id: 903010,
+        from: { id: 42 },
+        chat: { id: -100123, type: "supergroup" },
+        message_thread_id: 11,
+        voice: {
+          file_id: "voice-a",
+          duration: 2,
+          mime_type: "audio/ogg",
+          file_size: 100,
+        },
+      },
+    });
+    await f.bot.receive({
+      update_id: 903011,
+      message: {
+        message_id: 903011,
+        from: { id: 42 },
+        chat: { id: -100123, type: "supergroup" },
+        message_thread_id: 11,
+        voice: {
+          file_id: "voice-b",
+          duration: 2,
+          mime_type: "audio/ogg",
+          file_size: 100,
+        },
+      },
+    });
+    const fpA = f.app.store.get<{ fingerprint: string }>(
+      "SELECT fingerprint FROM telegram_updates WHERE id=903010",
+    )?.fingerprint;
+    const fpB = f.app.store.get<{ fingerprint: string }>(
+      "SELECT fingerprint FROM telegram_updates WHERE id=903011",
+    )?.fingerprint;
+    assert.ok(fpA && fpB);
+    assert.notEqual(fpA, fpB);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Telegram image routing and header use the conversation model rather than defaults", async () => {
+  const f = await fixture();
+  try {
+    f.app.models.setProvider(
+      fauxProvider({
+        models: [
+          { id: "faux-1", reasoning: true, input: ["text"] },
+          { id: "faux-2", reasoning: true, input: ["text", "image"] },
+        ],
+      }).provider,
+    );
+    await f.send("/status");
+    const id = f.app.telegramChats.selection(f.owner)!;
+    await f.app.settings.saveConversation(id, {
+      provider: "faux",
+      modelId: "faux-2",
+      effort: "low",
+    });
+    const beforeViews = f.views.length;
+    await f.send("/status");
+    const statusText = f.views
+      .slice(beforeViews)
+      .map((v) => v.text)
+      .join("\n");
+    assert.match(statusText, /Vision: same as chat/);
+
+    await f.bot.receive({
+      update_id: 903020,
+      message: {
+        message_id: 903020,
+        from: { id: 42 },
+        chat: { id: -100123, type: "supergroup" },
+        message_thread_id: 11,
+        caption: "read this",
+        photo: [
+          {
+            file_id: "photo-model",
+            width: 1280,
+            height: 960,
+            file_size: 50_000,
+          },
+        ],
+      },
+    });
+    await f.bot.flush();
+    const userText = await lastUserText(f);
+    assert.match(userText, /"type":"image"/);
+    assert.match(userText, /\\"model\\":\\"faux\/faux-2\\"/);
+  } finally {
+    await f.close();
+  }
+});

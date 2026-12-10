@@ -17,7 +17,11 @@ import { acceptMcpOauthPaste, vaultFromStore } from "./mcp-oauth.js";
 import { isRetryableError, type Runtime } from "./runtime.js";
 import { childIds, queueWhatsApp } from "./store.js";
 import type { McpInteraction } from "./mcp-calls.js";
-import { mcpApprovalPrompt, rememberAndAccept } from "./telegram-approvals.js";
+import {
+  formatMcpOutcomeMessage,
+  mcpApprovalPrompt,
+  rememberAndAccept,
+} from "./telegram-approvals.js";
 import { transcribeAudio } from "./transcribe.js";
 import { describeImage } from "./vision.js";
 import { chatSeesImages } from "./commands.js";
@@ -72,7 +76,11 @@ async function conversationFor(app: Runtime, message: InboundMessage) {
   }
 }
 
-async function turnText(app: Runtime, message: InboundMessage) {
+async function turnText(
+  app: Runtime,
+  message: InboundMessage,
+  conversationId: string,
+) {
   const functions = resolveFunctions(
     process.env,
     app.settings.setup(),
@@ -86,11 +94,12 @@ async function turnText(app: Runtime, message: InboundMessage) {
       bytes > MAX_IMAGE_BYTES
         ? { ok: false as const, reason: "image exceeds the 5 MB limit" }
         : imageVerdict(message.image.data, message.image.mimeType);
+    const choice = await app.settings.conversation(conversationId);
     // `native` sends the picture. `text` always describes. `auto` sends it only
     // when the chat model reads images, same as Telegram.
     const native =
       functions.imageMode === "native" ||
-      (functions.imageMode === "auto" && chatSeesImages(app));
+      (functions.imageMode === "auto" && chatSeesImages(app, choice));
     if (!verdict.ok)
       text = `${originHeader("image", { origin: "image", error: verdict.reason })}\n${text}`;
     else if (native) {
@@ -101,7 +110,6 @@ async function turnText(app: Runtime, message: InboundMessage) {
           mimeType: message.image.mimeType,
         },
       ];
-      const choice = app.settings.defaults();
       text = `${originHeader("image", { origin: "image", model: `${choice.provider}/${choice.modelId}` })}\n${text}`;
     } else if (functions.vision) {
       try {
@@ -164,7 +172,11 @@ function noteAdmittedTurn(
     );
   }
   const start = message.text.trimStart();
-  const isCommand = start.startsWith("/") && !start.startsWith("//");
+  const isCommand =
+    start.startsWith("/") &&
+    !start.startsWith("//") &&
+    ((!message.image && !message.audio) ||
+      /^\/stop(?:@[^\s]+)?(?:\s|$)/i.test(start));
   if (
     !isCommand &&
     app.isTurnBusy(conversationId) &&
@@ -347,25 +359,52 @@ export async function takeNumberedApproval(
     )
   )
     return false;
+  const item = app.store.get<McpInteraction>(
+    "SELECT * FROM mcp_interactions WHERE id=? AND conversationId=?",
+    open.interactionId,
+    conversationId,
+  );
+  if (!item) return false;
+  const clearMeta = () => {
+    app.store.run(
+      "DELETE FROM meta WHERE key IN (?,?,?)",
+      approvalKey(conversationId),
+      `telegram:approval-at:${open.interactionId}`,
+      `telegram:approval-reminded:${open.interactionId}`,
+    );
+  };
   try {
     let text = action === "accept" ? "Approved." : "Declined.";
+    let result: { callId?: string } | undefined;
     if (action === "remember") {
-      const item = app.store.get<McpInteraction>(
-        "SELECT * FROM mcp_interactions WHERE id=? AND conversationId=?",
-        open.interactionId,
-        conversationId,
-      );
-      if (!item) return false;
-      const { rule } = await rememberAndAccept(app, item, "whatsapp");
-      text = `Approved. This read is always allowed now (/approvals ${rule.id}).`;
-    } else
-      await app.mcpCalls.decide(
+      const remembered = await rememberAndAccept(app, item, "whatsapp");
+      result = remembered.result;
+      text = `Approved. This read is always allowed now (/approvals ${remembered.rule.id}).`;
+    } else {
+      result = await app.mcpCalls.decide(
         conversationId,
         open.interactionId,
         action,
         action === "accept" ? {} : undefined,
       );
-    app.store.run("DELETE FROM meta WHERE key=?", approvalKey(conversationId));
+    }
+    clearMeta();
+    const callId = result?.callId ?? item.callId;
+    const call = app.mcpCalls
+      .list?.(conversationId)
+      .find((row) => row.id === callId);
+    if (call && item.kind === "resume") {
+      await app.recordMcpOutcome(call, { deliverReply: true });
+      const detail = formatMcpOutcomeMessage(call);
+      text = [
+        text,
+        `MCP state: ${call.state}`,
+        ...(call.state === "paused"
+          ? ["There is a new pending item; review the next card."]
+          : []),
+        ...(detail ? ["", detail] : []),
+      ].join("\n");
+    }
     queueWhatsApp(
       app.store,
       `whatsapp:approval-result:${open.interactionId}`,
@@ -374,18 +413,19 @@ export async function takeNumberedApproval(
       conversationId,
     );
   } catch {
-    // The number was not a decision. A later number can still decide while
-    // the interaction is pending. This reply continues as a normal message.
     const row = app.store.get<{ state: string }>(
       "SELECT state FROM mcp_interactions WHERE id=?",
       open.interactionId,
     );
-    if (row?.state !== "pending")
-      app.store.run(
-        "DELETE FROM meta WHERE key=?",
-        approvalKey(conversationId),
-      );
-    return false;
+    if (row?.state !== "pending") clearMeta();
+    queueWhatsApp(
+      app.store,
+      `whatsapp:approval-error:${open.interactionId}`,
+      chatId,
+      "The decision did not finish. Check /status and the external service. The call will not be repeated automatically.",
+      conversationId,
+    );
+    return true;
   }
   return true;
 }
@@ -451,6 +491,7 @@ export async function acceptWhatsAppMessage(
     const { text, images } = await turnText(
       app,
       escaped ? { ...message, text: message.text.replace("/", "") } : message,
+      conversationId,
     );
     await app.submit(
       conversationId,
