@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Default timezone is now `UTC` when `TZ` is unset or invalid, matching long-term memory, `.env.example`, and the container default (previously `America/Sao_Paulo` in the assistant prompt, job tick clock, and new schedules). Existing saved schedules keep their stored timezone.
+- `config.default.yaml` no longer ships provider-specific `async_jobs` (`tinyfish`, `instabox_status`) or `sandbox_code_task` defaults; without `sandbox_code_task` configured, that tool is not registered. Complete copy-paste examples now live in [docs/jobs.md](docs/jobs.md).
 - Sandbox code tasks take their write policy, allowlist environment variable, and launcher exit-code path from `sandbox_code_task` configuration. The shipped sandbox keeps its write approval and its legacy repository allowlist fallback.
 - `/telemetria` was renamed to `/telemetry`; the telemetry report is in English, internal turns are excluded from its metrics, and context per request is shown.
 - Updated the agent runtime to [Pi v1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0): `pi-ai`, `pi-durable`, and `chord` 1.9.0. `durable.sqlite` stays on SQLite schema 3, so the 1.8.0 volume needs no migration and an image on 1.8.0 still reads it. The model catalog goes from 1,841 to 1,887 entries: Google AI Ultra brings Gemini 4 Hydrogen, Neon and Carbon plus Gemini 3.5 Flash-Lite, offered only through that plan sign-in, so the setup API-key menu still leaves it out; OpenRouter adds the Claude Mythos 5, 5.1 and 5.2 entries; the OpenCode catalog drops `claude-sonnet-4-5`, and OpenCode Go drops `hy3` and `hy4-preview`. A saved conversation keeps its model.

@@ -1,8 +1,9 @@
 Setup gateway
-One phone gateway per install. Saving one turns the other off.
+One phone gateway per install. Saving one turns the others off.
 Active: Telegram
 1 - Telegram
-2 - WhatsApp
+2 - WhatsApp (Baileys, QR)
+3 - WhatsApp via API (official agent platform)
 b - Back
 s - Save and back
 Choice:

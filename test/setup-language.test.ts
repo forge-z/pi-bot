@@ -119,7 +119,7 @@ test("async job tick clock uses the configured timezone", () => {
   const at = Date.parse("2026-11-09T23:07:05.000Z");
   assert.equal(formatTickClock(at, { TZ: "UTC" }), "23:07:05");
   assert.equal(formatTickClock(at, { TZ: "America/Sao_Paulo" }), "20:07:05");
-  assert.equal(formatTickClock(at, {}), "20:07:05");
+  assert.equal(formatTickClock(at, {}), "23:07:05");
   assert.equal(
     formatTickClock(at, { TZ: "Not/AZone" }),
     formatTickClock(at, {}),

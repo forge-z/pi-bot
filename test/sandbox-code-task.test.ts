@@ -23,6 +23,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { configureTelegram } from "../src/telegram-polling.js";
 import { queueMcpApprovals } from "../src/telegram-approvals.js";
 import type { Delivery } from "../src/store.js";
+import { EXAMPLE_CONFIG, withExample } from "./example-config.js";
 
 function executorCompleted(value: unknown) {
   return {
@@ -137,10 +138,11 @@ async function createFixture(
     INSTABOX_MACHINE_ID: "machine-test-1",
     INSTABOX_ACCOUNT_ID: "acc-test-1",
     INSTABOX_REPO_ALLOWLIST: "example/*, allowed-owner/specific-repo",
-    ...(config === undefined ? {} : { CONFIG_FILE: join(dir, "config.yaml") }),
+    CONFIG_FILE: join(dir, "config.yaml"),
     ...envOverrides,
   };
-  if (config !== undefined) await writeFile(join(dir, "config.yaml"), config);
+  // config.default.yaml ships no sandbox: without its own, a test uses the docs example.
+  await writeFile(join(dir, "config.yaml"), config ?? EXAMPLE_CONFIG);
 
   const app = await Runtime.open({
     dir,
@@ -525,7 +527,7 @@ const ROLE_CONFIG = `roles:
 `;
 
 test("a write role keeps the approval flow and sends its instructions with the job", async () => {
-  const f = await createFixture({}, ROLE_CONFIG);
+  const f = await createFixture({}, withExample(ROLE_CONFIG));
   try {
     const convId = await f.app.create("Write as coder");
     const tool = createSandboxCodeTaskTool(f.app, f.env)!;
@@ -578,7 +580,7 @@ test("a write role keeps the approval flow and sends its instructions with the j
 });
 
 test("read and unknown roles and write roles without writes=true create no approval or job", async () => {
-  const f = await createFixture({}, ROLE_CONFIG);
+  const f = await createFixture({}, withExample(ROLE_CONFIG));
   try {
     const convId = await f.app.create("Refuse roles");
     const tool = createSandboxCodeTaskTool(f.app, f.env)!;
@@ -744,12 +746,9 @@ const FREESTYLE_CONFIG = [
   "  server: freestyle",
   "  goal: task",
   "  requires: []",
-  "  allow: null",
   "  exec:",
   "    tool: freestyle.jobs.start",
   "    args:",
-  "      accountId: null",
-  "      input: null",
   '      task: "${payload}"',
   "  parameters:",
   "    type: object",
@@ -781,15 +780,10 @@ const ACME_CONFIG = [
   "  description: Run code tasks on a worker.",
   "  job: internal.acme.codeTask",
   "  server: executor",
-  "  allow: null",
   "  exec:",
   "    tool: tools.acme.box.exec",
   "    args:",
-  "      accountId: null",
   "      input:",
-  "        id: null",
-  "        cmd: null",
-  "        timeoutSeconds: null",
   '        command: "start-task ${job_id}"',
   "        timeoutMs: 15000",
   '        stdin: "${payload}"',
@@ -831,31 +825,26 @@ test("required writes policy refuses read-only tasks on a configured sandbox bef
   }
 });
 
-test("an ignored config cannot relax the shipped sandbox policy", async () => {
+test("an ignored config registers no sandbox tool", async () => {
   const f = await createFixture(
     {},
     `skills:\n  always: invalid\n${ACME_CONFIG}`,
   );
   try {
-    const convId = await f.app.create("Read-only");
-    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
-    const result = await tool.execute(
-      { repo: "example/app", agent: "pi", prompt: "review" },
-      { conversationId: convId } as unknown as ToolExecutionApi,
-      context,
-    );
-    assert.equal(result.isError, true);
-    assert.match(getText(result), /does not accept read-only tasks/);
+    assert.equal(createSandboxCodeTaskTool(f.app, f.env), undefined);
+    assert.equal(sandboxTaskSteer(f.env), undefined);
     assert.equal(f.calls.length, 0);
   } finally {
     await f.close();
   }
 });
 
-test("a partial exec override keeps the shipped writes policy", async () => {
+test("a partial exec override keeps the example's writes policy", async () => {
   const f = await createFixture(
     {},
-    "sandbox_code_task:\n  exec:\n    args:\n      input:\n        timeoutSeconds: 30\n",
+    withExample(
+      "sandbox_code_task:\n  exec:\n    args:\n      input:\n        timeoutSeconds: 30\n",
+    ),
   );
   try {
     const convId = await f.app.create("Read-only");
@@ -876,14 +865,14 @@ test("a partial exec override keeps the shipped writes policy", async () => {
 
 for (const { name, policy, steer, refusal } of [
   {
-    name: "another exec.tool with no policy of its own leaves writes optional",
-    policy: "",
+    name: "another exec.tool with the policy removed leaves writes optional",
+    policy: "  policy: null\n",
     steer: /call sandbox_code_task once\. Never poll/,
     refusal: undefined,
   },
   {
-    name: "another exec.tool uses only the policy the user declares",
-    policy: "  policy:\n    writes: required\n",
+    name: "a policy without readonlyMessage refuses with the generic message",
+    policy: "  policy:\n    writes: required\n    readonlyMessage: null\n",
     steer: /writes=true/,
     refusal: /^This sandbox does not accept read-only tasks/,
   },
@@ -891,7 +880,9 @@ for (const { name, policy, steer, refusal } of [
   test(name, async () => {
     const f = await createFixture(
       {},
-      `sandbox_code_task:\n${policy}  exec:\n    tool: tools.other.exec\n`,
+      withExample(
+        `sandbox_code_task:\n${policy}  exec:\n    tool: tools.other.exec\n`,
+      ),
     );
     try {
       assert.match(sandboxTaskSteer(f.env) ?? "", steer);
@@ -1158,6 +1149,23 @@ test("an Executor approval outcome for a durable job uses the origin topic and t
   }
 });
 
+test("with no sandbox_code_task in config.yaml the tool is not registered", async () => {
+  const f = await createFixture({}, "");
+  try {
+    assert.equal(createSandboxCodeTaskTool(f.app, f.env), undefined);
+    assert.equal(sandboxTaskSteer(f.env), undefined);
+    const convId = await f.app.create("Plain");
+    const agent = await (await f.app.conversation(convId)).agent(context);
+    assert.equal(
+      agent.tools.some((t: { name: string }) => t.name === "sandbox_code_task"),
+      false,
+    );
+    assert.equal(await sectionText(f.app, "long-task"), "");
+  } finally {
+    await f.close();
+  }
+});
+
 test("the tool stays registered when the machine env vars are unset", async () => {
   const f = await createFixture({
     INSTABOX_MACHINE_ID: "",
@@ -1255,8 +1263,7 @@ test("a machine-not-found exec clears the cache and dispatches the machine found
 test("repo allowlist is empty until config.yaml or the env override sets it", async () => {
   const empty = await mkdtemp(join(tmpdir(), "pi-sandbox-allow-empty-"));
   const root = await mkdtemp(join(tmpdir(), "pi-sandbox-allow-"));
-  await writeFile(
-    join(root, "config.yaml"),
+  const patterns = withExample(
     ["sandbox_code_task:", "  allow:", '    patterns: "other-org/*"', ""].join(
       "\n",
     ),
@@ -1265,14 +1272,14 @@ test("repo allowlist is empty until config.yaml or the env override sets it", as
     DATA_DIR: empty,
     INSTABOX_REPO_ALLOWLIST: undefined,
   });
-  const custom = await createFixture({
-    DATA_DIR: root,
-    INSTABOX_REPO_ALLOWLIST: undefined,
-  });
-  const fromEnv = await createFixture({
-    DATA_DIR: root,
-    INSTABOX_REPO_ALLOWLIST: "env-org/only",
-  });
+  const custom = await createFixture(
+    { DATA_DIR: root, INSTABOX_REPO_ALLOWLIST: undefined },
+    patterns,
+  );
+  const fromEnv = await createFixture(
+    { DATA_DIR: root, INSTABOX_REPO_ALLOWLIST: "env-org/only" },
+    patterns,
+  );
   const run = async (
     f: Awaited<ReturnType<typeof createFixture>>,
     repo: string,
@@ -1308,16 +1315,19 @@ test("the configured allowlist env wins and an absent env keeps the legacy overr
     ["null", "legacy-org/repo"],
     ["WORKER_REPO_ALLOWLIST", "file-org/repo"],
   ]) {
-    const config = ACME_CONFIG.replace(
-      "  allow: null",
+    const config =
+      ACME_CONFIG +
       [
         "  allow:",
         "    field: repo",
         '    patterns: "file-org/*"',
         '    default: "default-org/*"',
         `    env: ${envConfig}`,
-      ].join("\n"),
-    );
+        "    legacyEnv:",
+        "      name: INSTABOX_REPO_ALLOWLIST",
+        "      replacement: SANDBOX_REPO_ALLOWLIST",
+        "",
+      ].join("\n");
     const f = await createFixture(
       {
         SANDBOX_REPO_ALLOWLIST: "  new-org/repo  ",

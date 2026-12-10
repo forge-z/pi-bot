@@ -44,8 +44,8 @@ To set a backup for model errors, timeouts, and rate limits, use [Text model →
 - `LLM_BASE_URL` and `LLM_API_KEY`: configure the compatible `llm` provider. They do not override a complete official provider setup.
 - `EXECUTOR_MCP_URL` and `EXECUTOR_TOKEN`: use together to override the saved Executor configuration. Setup offers Composio, Executor, Upsy, Self-hosted, Both, and None. `COMPOSIO_MCP_URL`, `COMPOSIO_API_KEY`, and `COMPOSIO_USER_ID` override saved Composio values. `SELF_HOSTED_MCP_URL` configures a generic gateway, with optional `SELF_HOSTED_TOKEN` and `SELF_HOSTED_HEADER`. Upsy credentials come from its OAuth setup flow, not environment variables.
 - [Web provider API key variables](#native-web-search-and-extraction) override keys saved through **Web search**. Local extraction needs no key. `npm run doctor` shows active providers and warns when there is no fallback.
-- `TZ`: container clock timezone for logs, for example `America/Sao_Paulo`. The container defaults to UTC. Schedules store their own IANA zones, and setup does not write `TZ`.
-- `LLM_MODELS`, `LLM_INPUT`, `VISION_*`, `AUDIO_*`, `ASYNC_JOB_*`, and `INSTABOX_*`: see [the example environment file](../.env.example) for details.
+- `TZ`: container clock timezone and default timezone for the assistant and new schedules, for example `America/Sao_Paulo`. When unset or invalid, the default is `UTC`. Existing saved schedules keep their stored IANA zones, and setup does not write `TZ`.
+- `LLM_MODELS` and sandbox variables (`SANDBOX_REPO_ALLOWLIST`, `INSTABOX_*`): see [the example environment file](../.env.example) and [docs/jobs.md](jobs.md). Additional optional overrides (`LLM_INPUT`, `VISION_*`, `AUDIO_*`, `ASYNC_JOB_*`) are also read from the environment when set.
 
 The assistant has no local shell, file, patch, or browser tools and cannot see the host, volume, or source tree. Use an authenticated MCP gateway for external integrations, such as [Executor](https://executor.sh), [Composio](https://composio.dev), [Upsy](https://upsy.ai/docs), or a self-hosted gateway. Executor uses `Authorization: Bearer`. Composio Connect (`https://connect.composio.dev/mcp`) uses `x-consumer-api-key`; other Composio MCP URLs use `x-api-key` and the `user_id` query parameter. Upsy (`https://upsy.ai/connect`) uses OAuth 2.1 with PKCE. Setup prints the authorization link, and the operator pastes the final browser URL (`http://127.0.0.1:33418/callback`; nothing listens there). The bot sends and refreshes the bearer token automatically. Self-hosted uses bearer authentication or the header set in `SELF_HOSTED_HEADER`. Without an MCP gateway, the bot starts without external MCP tools.
 
@@ -81,15 +81,13 @@ Supply each entry as `id` or `id|contextWindow|maxTokens|reasoning`. Set `contex
 LLM_MODELS='deepseek-flash|1000000|384000|off+low+high+max'
 ```
 
-Ollama is the compat exception. A base URL on `ollama.com`, port `11434`, or a path containing `/api` is probed once per model (`POST /api/show`, about 2s, cached). If the model advertises thinking, `/thinking` offers `off`, `low`, `medium`, and `high`, or the named levels from that response. An explicit `LLM_MODELS` reasoning field still wins. The chat request sends `reasoning_effort` (`none` turns thinking off). A failed probe leaves the model as declared.
-
 ### Never pass secrets as build arguments
 
-The Dockerfile does not accept build arguments. Passing secrets as build arguments can leave them in image layers.
+The Dockerfile only accepts the optional non-secret build argument `SOURCE_COMMIT`. Never pass secrets as build arguments — they can remain in image layers.
 
 ## 3. Commit SHA in `/status`
 
-Coolify injects `SOURCE_COMMIT`, which `/status` and `npm run diagnose` show. Pi Bot also accepts `GIT_COMMIT`, `COMMIT_SHA`, `COOLIFY_COMMIT`, and `COOLIFY_SOURCE_COMMIT`. Where `.git` exists, it can fall back to `git rev-parse HEAD`. No build argument or **Available during build** setting is needed.
+Coolify injects `SOURCE_COMMIT` at runtime, and `docker-compose.yml` also forwards `SOURCE_COMMIT` as an optional build argument (used by `npm run compose:up` to record the commit in `dist/build-info.json`). Without it at build time, the build still succeeds and `/status` and `npm run diagnose` read `SOURCE_COMMIT` (or `GIT_COMMIT`, `COMMIT_SHA`, `COOLIFY_COMMIT`, `COOLIFY_SOURCE_COMMIT`, or `git rev-parse HEAD` where `.git` exists) at runtime. No **Available during build** setting is needed in Coolify.
 
 ## 4. Volume and persistence
 
@@ -105,7 +103,7 @@ The only writable locations should be `/app/data` and `/tmp`. If writes are deni
 
 - Run `docker compose ps` and `docker compose logs --tail=100 pi-bot`.
 - In the Coolify service terminal, run `npm run diagnose` or `node scripts/diagnose-tg-runtime.mjs`. It reports whether environment values are set, empty, or placeholders without printing values.
-- Run `npm run setup -- --list` to set a global default model. With no selection, the first catalog entry is used and the bot reports the choice once per conversation. Use `/model` to switch in chat. `npm run login` only handles OAuth; both setup and login use the volume.
+- Run `npm run setup -- --list` to inspect the current setup and available models, or run `npm run setup` (or pass `--provider` and `--model`) to set a global default model. With no selection, the first catalog entry is used and the bot reports the choice once per conversation. Use `/model` to switch in chat. `npm run login` only handles OAuth; both setup and login use the volume.
 - From the host checkout, run `bash scripts/diagnose-tg-deploy.sh .` over SSH. This script is not part of the image.
 - Send `/status` in an existing Telegram topic.
 
@@ -258,7 +256,7 @@ To disable memory, set `memory.enabled: false` in `$DATA_DIR/config.yaml` and re
 
 Internal Markdown memory also supports nightly consolidation. Set `memory.consolidation.enabled: true` in `$DATA_DIR/config.yaml` and restart to schedule it at 03:00 local time (`TZ` or the system timezone). The default is off. The pass uses the curator model when configured, otherwise the bot's default model. It reviews `MEMORY.md` and the seven newest available daily notes, and writes `MEMORY.md` only when the replacement accounts for every removed line and fits within 8,000 UTF-8 bytes. The same pass may also write `PROFILE.md`, a user profile of at most 4,000 UTF-8 bytes with three fixed sections, even when `MEMORY.md` stays the same. Before a change, it saves the previous bytes of the file to `$DATA_DIR/memory/backups/MEMORY-YYYY-MM-DD-HHMMSS.md` or `PROFILE-YYYY-MM-DD-HHMMSS.md` with a UTC timestamp.
 
-The same nightly job then writes a short digest. It runs after consolidation, whether that applied, skipped or failed, with the same flag and model. It writes `memory/DIGEST.md` and `memory/digest/YYYY-MM-DD.md` only when every bullet cites a literal excerpt from `MEMORY.md` or a daily note. It is delivered once per local day to the conversation where a person last wrote (web, Telegram or WhatsApp), through that conversation's Telegram topic or WhatsApp chat. When there is nothing to report, the digest fails verification, or no such conversation or route exists, nothing is sent. The digest only reads memory; it never edits `MEMORY.md`, `PROFILE.md` or the daily notes.
+The same nightly job then writes a short digest. It runs after consolidation, whether that applied, skipped or failed, with the same flag and model. It writes `memory/DIGEST.md` and `memory/digest/YYYY-MM-DD.md` only when every bullet cites a literal excerpt from `MEMORY.md` or a daily note. It is delivered once per local day to the conversation where a person last wrote (Telegram or WhatsApp), through that conversation's Telegram topic or WhatsApp chat. When there is nothing to report, the digest fails verification, or no such conversation or route exists, nothing is sent. The digest only reads memory; it never edits `MEMORY.md`, `PROFILE.md` or the daily notes.
 
 Run the pass on demand against an initialized data directory with `npm run memory:consolidate` in a source checkout or `npm start -- memory:consolidate` in a built install. An explicit console run is available with nightly scheduling off. It prints a JSON result with the status, byte and line counts, backup path, and model usage.
 
@@ -290,7 +288,7 @@ While setup is waiting for an answer, and while it is waiting for the phone to c
 
 The session directory is `$DATA_DIR/whatsapp-auth/`. `creds.json` in that directory means the phone is paired. In the container, `$DATA_DIR` is `/app/data` on the Compose volume `pi_bot_data`. Next to the session, the volume also holds `whatsapp-lid-map.json` (a LID tied to a phone) and `whatsapp-sent.json` (the last 200 sent ids, kept for seven days, so an echo of the bot's own send is still dropped after a restart). A new empty volume has none of these files.
 
-If the running gateway already holds `$DATA_DIR/owner.lock`, setup refuses a second session and prints `o gateway já mostra o QR nos logs`. Read that QR from the container logs, or stop the gateway before pairing from setup.
+If the running gateway already holds `$DATA_DIR/owner.lock`, setup refuses a second session and prints `the gateway is already showing the QR code in its logs`. Read that QR from the container logs, or stop the gateway before pairing from setup.
 
 #### Who can send, and the `Pi: ` prefix
 
@@ -304,22 +302,26 @@ Replies are plain text, cut at 3800 characters. A Markdown heading becomes `*tit
 
 There is no BotFather menu. Type the command in the chat. `/help` and `/start` send this list:
 
-| Command      | What WhatsApp does                                                                                                                                                                                                                     |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/status`    | Status, tokens, and cost for this chat                                                                                                                                                                                                 |
-| `/receipt`   | Receipt for the latest turn. `/receipt <n>` counts back from the latest (1)                                                                                                                                                            |
-| `/job`       | The latest async job in this chat: state, elapsed time, and its PR or error, from what the poller stored. When the stored observation is older than the poll interval it says no fresh check has arrived; it never starts a model turn |
-| `/approvals` | Reads that are always allowed, numbered for `/revoke`                                                                                                                                                                                  |
-| `/revoke`    | `/revoke <n>` removes a rule; that read asks for approval again                                                                                                                                                                        |
-| `/stop`      | Cancels pending work in this chat, then the text is still sent to the model. A caption on a photo or voice note counts. `/cancel` is not a command                                                                                     |
-| `/queue`     | With a turn running, `/queue <message>` keeps the message and answers it in its own turn when the current one ends. With nothing running it is sent as a normal message                                                                |
-| `/new`       | New conversation in this chat. The previous one stays on the volume. Uncertain MCP results stay; `/resume` dismisses those. This chat is bound to the new conversation                                                                 |
-| `/resume`    | Resume a stuck task, or dismiss an uncertain MCP result                                                                                                                                                                                |
-| `/compact`   | Compact this chat. Text after the command is optional focus                                                                                                                                                                            |
-| `/model`     | Numbered model list. Reply with the number. Words after `/model` do not select a model; they still open the list                                                                                                                       |
-| `/thinking`  | Numbered effort list. Reply with the number                                                                                                                                                                                            |
-| `/crons`     | Schedules in this chat. Reply with the number to turn one on or off. This command does not create a schedule                                                                                                                           |
-| `/help`      | The list above                                                                                                                                                                                                                         |
+| Command                | What WhatsApp does                                                                                                                                                                                                                     |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/status`              | Status, tokens, and cost for this chat                                                                                                                                                                                                 |
+| `/receipt`             | Receipt for the latest turn. `/receipt <n>` counts back from the latest (1)                                                                                                                                                            |
+| `/telemetry [hours]`   | Turn telemetry summary for the given hour window                                                                                                                                                                                       |
+| `/job`                 | The latest async job in this chat: state, elapsed time, and its PR or error, from what the poller stored. When the stored observation is older than the poll interval it says no fresh check has arrived; it never starts a model turn |
+| `/proactivity on\|off` | Let routines, tasks, goals and jobs message this chat, or keep them silent until `on`                                                                                                                                                  |
+| `/approvals`           | Reads that are always allowed, numbered for `/revoke`                                                                                                                                                                                  |
+| `/revoke`              | `/revoke <n>` removes a rule; that read asks for approval again                                                                                                                                                                        |
+| `/queue`               | With a turn running, `/queue <message>` keeps the message and answers it in its own turn when the current one ends. With nothing running it is sent as a normal message                                                                |
+| `/stop`                | Cancels pending work in this chat, then the text is still sent to the model. A caption on a photo or voice note counts. `/cancel` is not a command                                                                                     |
+| `/new`                 | New conversation in this chat. The previous one stays on the volume. Uncertain MCP results stay; `/resume` dismisses those. This chat is bound to the new conversation                                                                 |
+| `/resume`              | Resume a stuck task, or dismiss an uncertain MCP result                                                                                                                                                                                |
+| `/compact`             | Compact this chat. Text after the command is optional focus                                                                                                                                                                            |
+| `/memory`              | Show saved memory                                                                                                                                                                                                                      |
+| `/forget <text>`       | Remove matching lines from the Markdown memory                                                                                                                                                                                         |
+| `/model`               | Numbered model list. Reply with the number. Words after `/model` do not select a model; they still open the list                                                                                                                       |
+| `/thinking`            | Numbered effort list. Reply with the number                                                                                                                                                                                            |
+| `/crons`               | Schedules in this chat. Reply with the number to turn one on or off. This command does not create a schedule                                                                                                                           |
+| `/help`                | The list above                                                                                                                                                                                                                         |
 
 A message that starts with `//` is text, not a command. One slash is removed before the model sees it, so `//status` arrives as `/status`. An unknown command gets the help list and does not start a turn. A photo or a voice note is not a command, except when the caption is `/stop`.
 

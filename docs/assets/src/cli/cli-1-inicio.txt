@@ -1,5 +1,5 @@
 
-> pi-agent@0.3.0 setup
+> pi-agent@0.6.0 setup
 > node scripts/setup-model.mjs
 
 Enter keeps a saved value. Secrets stay hidden. Save and back writes that section. Save and restart gateway reloads the running bot from the volume.

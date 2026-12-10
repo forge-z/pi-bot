@@ -20,6 +20,7 @@ import { assertAppPurgeSafe } from "../src/conversation-trash.js";
 import { configureTelegram, TelegramPolling } from "../src/telegram-polling.js";
 import type { TelegramApi } from "../src/telegram-api.js";
 import type { TelegramUpdate } from "../src/telegram.js";
+import { exampleConfigFile } from "./example-config.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -113,7 +114,10 @@ test("name-based reads and known paths stay reads, including batches", () => {
 
 test("a read delegated through call times out without blocking the server", async () => {
   const previous = process.env.MCP_CALL_TIMEOUT_MS;
+  const config = process.env.CONFIG_FILE;
   process.env.MCP_CALL_TIMEOUT_MS = "800";
+  // The timeout names the sandbox tool, which only the docs example configures.
+  process.env.CONFIG_FILE = await exampleConfigFile();
   const root = await dir();
   const store = new Store(root);
   let release = () => {};
@@ -187,6 +191,8 @@ test("a read delegated through call times out without blocking the server", asyn
     release();
     if (previous === undefined) delete process.env.MCP_CALL_TIMEOUT_MS;
     else process.env.MCP_CALL_TIMEOUT_MS = previous;
+    if (config === undefined) delete process.env.CONFIG_FILE;
+    else process.env.CONFIG_FILE = config;
     await calls.close();
     store.db.close();
     await rm(root, { recursive: true, force: true });

@@ -4,6 +4,9 @@
 node_modules
 dist
 coverage
+docs
+assets
+test
 *.log
 data
 secrets

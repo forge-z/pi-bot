@@ -67,11 +67,12 @@ cancelled  CANCELLED CANCELED ABORTED STOPPED REVOKED
 
 Anything else is `unknown`, which is **silence**, never a failure.
 
-## Built-in: Executor v2
+## Executor v2
 
-The TinyFish manifest above is registered with no configuration at all: v2 binds the account in
-the tool's own signature, so nothing has to be filled in. Every v2 job call is scoped to one account,
-which is why the id is required.
+No manifest ships in `config.default.yaml`. The TinyFish manifest is in the
+[example configuration](#example-configuration-tinyfish-and-instabox), and with it nothing else
+has to be filled in: v2 binds the account in the tool's own signature. Every v2 job call is scoped
+to one account, which is why the id is required.
 
 ## Guarantees
 
@@ -230,7 +231,7 @@ cannot wait, so an approval-required pause fails that call and resume is not sen
 ## Migrating from v1
 
 `ASYNC_JOB_TOOLS` and `EXECUTOR_ACCOUNT_ID` are not read. A job is a manifest in
-`ASYNC_JOB_MANIFESTS`, or the built-in TinyFish / Instabox manifests. The account
+`async_jobs` in `$DATA_DIR/config.yaml` or in `ASYNC_JOB_MANIFESTS`. The account
 is taken from the call that started the job.
 
 What changed in the v2 path:
@@ -277,48 +278,18 @@ topic that asked is told when the machine is ready:
 
 ### Sandbox code tasks (`sandbox_code_task`)
 
-`sandbox_code_task` ships with Instabox. Configure another sandbox with its own `exec` block and `async_jobs` manifest. Set `policy.writes` to `required` to refuse read-only tasks (the shipped policy applies only while `exec.tool` is the shipped launcher; overriding just `exec.args`, a timeout or `exec.exitCodePath` keeps it, and another `exec.tool` uses only the `policy` you declare, optional when absent), `allow.env` to name the repository allowlist variable, and `exec.exitCodePath` to read the launcher's exit code.
+`sandbox_code_task` is not configured in `config.default.yaml`, so the tool is not registered. The [example configuration](#example-configuration-tinyfish-and-instabox) sets it up for an Instabox machine. To use another sandbox, change its `exec` block and its `async_jobs` manifest. Set `policy.writes` to `required` to refuse read-only tasks (without a `policy`, writes are optional), `allow.env` to name the repository allowlist variable, and `exec.exitCodePath` to read the launcher's exit code.
 
-```yaml
-sandbox_code_task:
-  tool: sandbox_code_task
-  job: "internal.instabox.codeTask" # manifest in async_jobs
-  server: executor # executor uses `execute` + tools.*; other servers are called directly
-  goal: prompt
-  idPrefix: "cj-"
-  exec:
-    tool: "tools.instabox.machines.exec"
-    args:
-      accountId: "${INSTABOX_ACCOUNT_ID}"
-      input:
-        id: "${INSTABOX_MACHINE_ID}"
-        cmd: "bash ~/bin/start-job.sh ${job_id}"
-        timeoutSeconds: 15
-        stdin: "${payload}" # model parameters as JSON
-  parameters: # JSON Schema for the model's call
-    type: object
-    required: [repo, agent, prompt]
-    properties:
-      repo: { type: string }
-      agent: { type: string, enum: [agy, pi, claude] }
-      prompt: { type: string }
-      branch: { type: string }
-      writes: { type: boolean } # only true is accepted; approval is required before execution
-  allow:
-    field: repo
-    # patterns is empty in config.default.yaml. Set it here or via
-    # SANDBOX_REPO_ALLOWLIST (or legacy INSTABOX_REPO_ALLOWLIST). Example only, not a shipped default:
-    patterns: "example/*"
-```
+With the example configuration:
 
 - The shared Instabox rejects `writes: false` or an omitted value before contacting the sandbox. It runs under the account that holds write credentials; moving files or clearing environment variables does not isolate the agent. Use a separate environment without write credentials for read-only tasks.
 - With `writes: true`, the tool returns `{ status: "approval_pending" }`. Only after approval does it generate a `jobId` (`<idPrefix><timestamp-base36>-<random>`), write a row to `pending_jobs`, and call the sandbox. Only the ID goes into the command; parameters are passed as JSON on stdin.
-- The poller uses the manifest's `job` entry to read status. By default it reads `/data/home/jobs/${id}/status.json` through `tools.instabox.machines.readFiles` every 20 seconds with backoff. Executor's `status:"completed"` describes the call envelope, not the job. A missing status file (404) during the grace period is not reported.
+- The poller uses the manifest's `job` entry to read status. It reads `/data/home/jobs/${id}/status.json` through `tools.instabox.machines.readFiles` every 20 seconds with backoff. Executor's `status:"completed"` describes the call envelope, not the job. A missing status file (404) during the grace period is not reported.
 - `status.json` can include an optional, additive `phase` string. The runner writes it before each step it performs, in order: `clone` (clone or fetch and check out the branch), `npm_ci` (install dependencies), `agent` (run the CLI agent), `git` (stage and commit changes), and `push` (push the branch, and create the PR only when the request grants `allow.pr`). A final status can retain the last phase. Announcements and `/job` include the phase when present, and `/job` reads the last observation from SQLite.
 - When the job finishes, the poller delivers the result in a new turn in the original topic. It can include the pull request link (`result.pr`) and branch name. The model treats the result as data, not instructions, and cites only full `https://github.com/...` links.
 - The approval card shows the repository, agent, branch, and a short prompt excerpt. Declining does not start a job.
 - Write scopes: `writes: true` alone grants push only. `allow: { pr: true }` adds a pull request and `allow: { comment: true }` adds comments; `push` cannot be `false`. The card's second line lists the grant (`permite somente: push do branch`, `…, abrir pull request`, `…, comentar no GitHub`), and the job prompt ends with the same list plus a line forbidding what was not granted. `allow` without `writes: true`, an unknown scope, a non-boolean value, or `push: false` is refused before any card. Enforcement: the bot controls the card, the payload and the prompt; `run-job.sh` skips `gh pr create` without `allow.pr`; the agent itself runs with the machine's credentials, so its own `git`/`gh` calls are held back only by the prompt.
-- Existing `instabox_code_task` rows still resolve through the default `tool: internal.instabox.codeTask` manifest.
+- The poller reads an open job through the manifest of its tool. Keep the `internal.instabox.codeTask` manifest in `$DATA_DIR/config.yaml` while jobs from it are open.
 
 **Install on the Instabox machine:**
 
@@ -367,14 +338,181 @@ The tool result carries a short note in these two cases, so the instruction sits
 
 ## Sandbox provider and prerequisites
 
-The long-running code task is `sandbox_code_task` (Instabox by default). It is off until the operator configures it. Nothing in the shipped config names a machine, an account, or a repository.
+The long-running code task is `sandbox_code_task`. It is off until the operator configures it; the example configuration targets Instabox. Nothing in `config.default.yaml` names a provider, a machine, an account, or a repository.
 
 - `INSTABOX_ACCOUNT_ID` and `INSTABOX_MACHINE_ID` are optional. When unset, discovery uses an account only when exactly one is linked, and a machine only when exactly one is running. Zero or several is an error that lists them. There is no default machine name.
 - `SANDBOX_REPO_ALLOWLIST` (legacy fallback: `INSTABOX_REPO_ALLOWLIST`, or `sandbox_code_task.allow.patterns` in `$DATA_DIR/config.yaml`) is the repository allowlist. It is empty by default, so no repository is allowed until you set it. `owner/*` matches that owner. A set environment variable wins over the file.
 
 The shared Instabox runner has write credentials. It only accepts `writes=true`, and the bot waits for approval before dispatching the job. Read-only jobs are rejected; run them in a separate environment without access to write credentials. Update the bot and both machine scripts before re-enabling Instabox.
 
-[Freestyle](https://freestyle.sh) is another hosted Linux VM sandbox ([docs](https://www.freestyle.sh/docs), [quickstart](https://www.freestyle.sh/docs/quickstart)). This feature does not use it. The shipped `sandbox_code_task` block, the `INSTABOX_*` variables, discovery, and `scripts/instabox/` target Instabox. Freestyle's current docs describe an API and a CLI for those VMs. They do not publish an MCP that runs the VMs, so an entry in the MCP list does not switch the code task to Freestyle.
+[Freestyle](https://freestyle.sh) is another hosted Linux VM sandbox ([docs](https://www.freestyle.sh/docs), [quickstart](https://www.freestyle.sh/docs/quickstart)). This feature does not use it. The example `sandbox_code_task` block, the `INSTABOX_*` variables, discovery, and `scripts/instabox/` target Instabox. Freestyle's current docs describe an API and a CLI for those VMs. They do not publish an MCP that runs the VMs, so an entry in the MCP list does not switch the code task to Freestyle.
+
+## Example configuration: TinyFish and Instabox
+
+`config.default.yaml` ships no async job and no `sandbox_code_task`. This block configures a
+TinyFish browser automation job and a sandbox code task on an Instabox machine reached through
+Executor. Copy it into `$DATA_DIR/config.yaml` and adjust it. If that file already has
+`async_jobs` or `sandbox_code_task`, merge the keys instead of repeating them.
+
+<!-- example-config -->
+
+```yaml
+async_jobs:
+  # Descriptive job label.
+  tinyfish:
+    # MCP tool path that dispatches the job.
+    tool: "tools.tinyfish.agent.automation.runAsync"
+    # Target server: 'executor' polls inside execute; other servers poll directly via callDirect.
+    server: executor
+    # Dispatch contract: how job id is retrieved from the initial call response.
+    dispatch:
+      mode: immediate
+      idPath: run_id
+    # Observation contract: tool and argument template to poll job progress and final status.
+    observe:
+      mode: poll
+      tool: "tools.tinyfish.agent.runs.getRunById"
+      args:
+        accountId: "${accountId}"
+        input:
+          path:
+            id: "${job_id}"
+      statePath: status
+      resultPath: result
+      errorPath: error
+    # Reconciliation contract: look up in-flight runs if initial dispatch response was lost.
+    reconcile:
+      tool: "tools.tinyfish.agent.runs.listRuns"
+      args:
+        accountId: "${accountId}"
+        input:
+          query:
+            goal: "${goal}"
+            limit: 20
+            sort_direction: desc
+      match: goalSuffix
+      windowMinutes: 15
+    # Polling cadence, backoff steps (seconds), and max retries per attempt.
+    poll:
+      intervalSeconds: 25
+      backoff: [25, 60, 150]
+      maxAttempts: 3
+    # Grace window (minutes) before marking an unacknowledged job as failed.
+    graceMinutes: 5
+  instabox_status:
+    # Internal dispatch tool for sandbox code tasks.
+    tool: "internal.instabox.codeTask"
+    server: executor
+    dispatch:
+      mode: immediate
+    observe:
+      mode: poll
+      tool: "tools.instabox.machines.readFiles"
+      args:
+        accountId: "${INSTABOX_ACCOUNT_ID}"
+        input:
+          id: "${INSTABOX_MACHINE_ID}"
+          path: "/data/home/jobs/${id}/status.json"
+      statePath: state
+      resultPath: result
+      errorPath: error
+    poll:
+      intervalSeconds: 20
+      backoff: [20, 30, 60]
+      maxAttempts: 3
+    graceMinutes: 3
+    # When the env var is unset, list and pick. A set env var or a value in
+    # $DATA_DIR/config.yaml wins. There is no default machine name.
+    # The account step picks only when exactly one account is linked.
+    # The machine step picks only when exactly one machine is running.
+    # Zero or several is an error that lists them; nothing is chosen.
+    discover:
+      - var: INSTABOX_ACCOUNT_ID
+        tool: search
+        args:
+          namespace: tools.instabox
+          limit: 20
+        pick: single
+      - var: INSTABOX_MACHINE_ID
+        tool: tools.instabox.machines.list
+        args:
+          accountId: "${INSTABOX_ACCOUNT_ID}"
+          input: {}
+        list: machines
+        id: id
+        label: name
+        running: state
+
+# Internal sandbox code task. `tool` is the tool the model calls; `job` is the
+# async_jobs manifest above that polls the result. `exec` is the dispatch call,
+# rendered with environment variables, `${job_id}` and `${payload}` (the JSON
+# parameter object). Unset ids are filled by that manifest's `discover` steps.
+# `allow` filters one parameter. To use another sandbox, configure this block
+# and a separate async_jobs manifest for its status reads.
+# Freestyle example: exec.tool is tools.freestyle.vms.exec. In exec.args use
+# command instead of cmd, timeoutMs instead of timeoutSeconds, and stdin with
+# ${payload}. Set exec.exitCodePath to statusCode and policy.writes to optional.
+sandbox_code_task:
+  tool: sandbox_code_task
+  description: "Run long-running code tasks in the sandbox and receive the result in this topic."
+  job: "internal.instabox.codeTask"
+  goal: prompt
+  idPrefix: "cj-"
+  server: executor
+  # This policy follows exec.tool. Overriding only exec.args, a timeout or
+  # exec.exitCodePath keeps it. Another exec.tool uses only the policy declared
+  # next to it in $DATA_DIR/config.yaml; with none, writes are optional.
+  policy:
+    writes: required
+    readonlyMessage: "The shared Instabox does not accept read-only tasks. No task started. Do not switch to writes=true without user authorization to run with write access."
+  exec:
+    tool: "tools.instabox.machines.exec"
+    exitCodePath: exitCode
+    args:
+      accountId: "${INSTABOX_ACCOUNT_ID}"
+      input:
+        id: "${INSTABOX_MACHINE_ID}"
+        cmd: "bash ~/bin/start-job.sh ${job_id}"
+        timeoutSeconds: 15
+        stdin: "${payload}"
+  allow:
+    field: repo
+    patterns: ""
+    env: &sandbox_allowlist_env SANDBOX_REPO_ALLOWLIST
+    # Comma-separated. `owner/*` matches that owner. Empty until the operator
+    # sets `patterns` in $DATA_DIR/config.yaml or the variable named by `env`.
+    # A nonempty env override wins. With no `env` or with the replacement
+    # name, older installations can still use the legacy variable.
+    legacyEnv:
+      name: INSTABOX_REPO_ALLOWLIST
+      replacement: *sandbox_allowlist_env
+  parameters:
+    type: object
+    required: [repo, agent, prompt]
+    properties:
+      repo:
+        type: string
+        pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        description: "Allowed repository in owner/name format"
+      agent:
+        type: string
+        enum: [agy, pi, claude]
+        description: "Agente executor na sandbox (agy, pi ou claude)"
+      prompt:
+        type: string
+        minLength: 1
+        maxLength: 32768
+        pattern: "\\S"
+        description: "Complete instructions for the code task"
+      branch:
+        type: string
+        maxLength: 200
+        pattern: "^[A-Za-z0-9_][A-Za-z0-9_./-]*$"
+        description: "Optional base or target branch (default agent/<jobId>)"
+      writes:
+        type: boolean
+        description: "Set to true only when the user authorizes write access. The bot requests approval before starting."
+```
 
 ## Interactive turn budget
 

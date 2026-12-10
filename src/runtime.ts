@@ -253,16 +253,16 @@ function assistantPolicy(deferred: boolean, whatsapp: boolean) {
   const body = whatsapp ? POLICY_BODY : ASSISTANT_POLICY;
   return deferred ? `${body} ${POLICY_DEFERRED_NOTE}` : body;
 }
-/** User zone for this turn. `TZ` when it is a real IANA zone, otherwise São Paulo. */
+/** User zone for this turn. `TZ` when it is a real IANA zone, otherwise UTC. */
 export function assistantTimeZone(
   env: Record<string, string | undefined> = process.env,
 ) {
-  const candidate = env.TZ?.trim() || "America/Sao_Paulo";
+  const candidate = env.TZ?.trim() || "UTC";
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(0);
     return candidate;
   } catch {
-    return "America/Sao_Paulo";
+    return "UTC";
   }
 }
 /** An IANA zone Intl accepts. Fixed offsets are refused, as in task schedules. */

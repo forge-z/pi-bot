@@ -100,7 +100,7 @@ export const GOAL_HELP = [
   "/goal avise quando chover a cada 2 horas no maximo 20 checagens ate 30/11 — an explicit check limit and end time are understood and enforced; without them a goal runs up to " +
     GOAL_ATTEMPTS_MAX +
     " checks.",
-  "/goal acompanhe https://github.com/forge-z/pi-bot/pulls a cada 1 hora ate a PR #66 ser publicada. — a public GitHub PR is checked directly, with no model round.",
+  "/goal acompanhe https://github.com/owner/repo/pulls a cada 1 hora ate a PR #123 ser publicada. — a public GitHub PR is checked directly, with no model round.",
   `/goal pr owner/repo#123 <minutes ${GOAL_INTERVAL_MIN}-${GOAL_INTERVAL_MAX}> <max checks 1-${GOAL_ATTEMPTS_MAX}> — the structured PR form, still fully supported.`,
   "/goal list — goals in this chat with status, next check and attempts.",
   "/goal check <number> — check that goal once now; it does not count as an attempt.",

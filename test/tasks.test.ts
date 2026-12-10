@@ -46,6 +46,8 @@ async function fixture() {
   let creates = 0;
   const runtime = {
     store,
+    // No TZ: a task without a timezone gets the default zone.
+    options: { env: {} },
     create: async () => {
       const id = String(++creates);
       store.run("INSERT INTO conversations VALUES (?,?)", id, "Task");
@@ -276,11 +278,29 @@ test("schedule and creation receipt roll back together on a receipt storage fail
   }
 });
 
+test("a task without a timezone uses TZ, or UTC when TZ is unset or invalid", async () => {
+  for (const [env, zone] of [
+    [{}, "UTC"],
+    [{ TZ: "Not/AZone" }, "UTC"],
+    [{ TZ: "Asia/Tokyo" }, "Asia/Tokyo"],
+  ] as const) {
+    const f = await fixture();
+    try {
+      f.runtime.options.env = env;
+      assert.equal((await f.tasks.create(once)).timezone, zone);
+      const own = await f.tasks.create({ ...cron, timezone: "Europe/Lisbon" });
+      assert.equal(own.timezone, "Europe/Lisbon");
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test("once admission is atomic, concurrent ticks deduplicate and done follows request completion", async () => {
   const f = await fixture();
   try {
     const task = await f.tasks.create(once);
-    assert.equal(task.timezone, "America/Sao_Paulo");
+    assert.equal(task.timezone, "UTC");
     assert.equal(task.nextRun, epoch + 1000);
     f.time = epoch + 1000;
     await Promise.all(Array.from({ length: 15 }, () => f.tasks.tick()));

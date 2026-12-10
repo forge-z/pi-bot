@@ -167,3 +167,17 @@ test("the parser takes the arguments only; the caller strips the /goal prefix", 
   // is not a control word, so the request stays ordinary objective text.
   refused("/goal list", /no check interval found/);
 });
+
+test("the help's PR example names a generic repository and parses as written", () => {
+  const line = GOAL_HELP.split("\n").find((item) =>
+    item.includes("github.com"),
+  );
+  const example = /^\/goal (.+?) — /.exec(line ?? "")?.[1] ?? "";
+  assert.match(example, /github\.com\/owner\/repo\//);
+  assert.deepEqual(parseGoalCommand(example), {
+    action: "create",
+    target: { owner: "owner", repo: "repo", prNumber: 123 },
+    intervalMin: 60,
+    maxAttempts: GOAL_ATTEMPTS_MAX,
+  });
+});

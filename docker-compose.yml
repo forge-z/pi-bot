@@ -1,7 +1,16 @@
+# Both services run one image. The build is declared on each so Compose builds
+# it once and tags it pi-bot:local; pull_policy keeps Compose from looking for
+# that tag in a registry. SOURCE_COMMIT (exported by npm run compose:up) is
+# baked into dist/build-info.json; unset, the build still works and the
+# commit comes from the runtime environment.
 services:
   pi-bot-volume-repair:
-    build:
+    image: pi-bot:local
+    pull_policy: build
+    build: &build
       context: .
+      args:
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-}
     user: "0:0"
     command: ["node", "scripts/repair-data-permissions.mjs"]
     restart: "no"
@@ -22,8 +31,9 @@ services:
       disable: true
 
   pi-bot:
-    build:
-      context: .
+    image: pi-bot:local
+    pull_policy: build
+    build: *build
     depends_on:
       pi-bot-volume-repair:
         condition: service_completed_successfully

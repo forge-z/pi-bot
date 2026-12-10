@@ -40,6 +40,7 @@ import { ASSISTANT_POLICY, Runtime } from "../src/runtime.js";
 import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
 import { Tasks } from "../src/tasks.js";
+import { EXAMPLE_CONFIG } from "./example-config.js";
 
 const gateway = { catalog: async () => [] };
 const epoch = 1_800_000_000_000;
@@ -668,7 +669,7 @@ test("the scheduler consumes a returned job result in the claim that starts its 
         return fauxAssistantMessage(artifact);
       },
     ],
-    "durable_tasks: { wall_clock_ms: 60000 }",
+    `durable_tasks: { wall_clock_ms: 60000 }\n${EXAMPLE_CONFIG}`,
     {
       gateway: fakeGateway,
       env: {
@@ -2558,7 +2559,7 @@ test("T9: a chat message in an idle conversation still starts its own run, with 
 async function formatFixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "pi-durable-tasks-"));
   let now = epoch;
-  // env: {} pins the assistant zone to America/Sao_Paulo: epoch is 15/01 05:00 there.
+  // env: {} pins the assistant zone to UTC: epoch is 15/01 08:00 there.
   const app = await Runtime.open({ dir, gateway, env: {}, now: () => now });
   t.after(async () => {
     await app.close();
@@ -2639,7 +2640,7 @@ test("durable_task show with an artifact returns a small block with the relative
     [
       `Tarefa ${task.id.slice(0, 8)}, pronta para revisão`,
       `Objetivo: ${goal}`,
-      "Criada em 15/01 05:00, atualizada em 15/01 05:01",
+      "Criada em 15/01 08:00, atualizada em 15/01 08:01",
       `Artefato versão 1, 0,8 KB, artifacts/durable/${task.id}/1.md`,
       'Para fechar, responda "aceito".',
       `ID completo: ${task.id}`,
@@ -2663,7 +2664,7 @@ function showMetadata(task: DurableTask, goal: string) {
   return [
     `Tarefa ${task.id.slice(0, 8)}, pronta para revisão`,
     `Objetivo: ${goal}`,
-    "Criada em 15/01 05:00, atualizada em 15/01 05:01",
+    "Criada em 15/01 08:00, atualizada em 15/01 08:01",
     `Artefato versão 1, 0,8 KB, artifacts/durable/${task.id}/1.md`,
     'Para fechar, responda "aceito".',
     `ID completo: ${task.id}`,
@@ -2817,7 +2818,7 @@ test("durable_task show without an artifact omits the artifact line", async (t) 
     [
       `Tarefa ${task.id.slice(0, 8)}, na fila`,
       "Objetivo: Plain goal",
-      "Criada em 15/01 05:00, atualizada em 15/01 05:00",
+      "Criada em 15/01 08:00, atualizada em 15/01 08:00",
       `ID completo: ${task.id}`,
     ].join("\n"),
   );

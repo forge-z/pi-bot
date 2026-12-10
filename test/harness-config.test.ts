@@ -14,6 +14,7 @@ import {
 import { loadManifests } from "../src/job-manifest.js";
 import { PendingJobs } from "../src/pending-jobs.js";
 import type { Runtime } from "../src/runtime.js";
+import { exampleConfigFile } from "./example-config.js";
 
 async function dir() {
   return mkdtemp(join(tmpdir(), "pi-harness-"));
@@ -34,6 +35,19 @@ test("sqlite busy_timeout waits for the other connection", async () => {
 });
 
 test("defaults reproduce the old read classification", () => {
+  // These were listed by name in config.default.yaml; the verb globs cover them.
+  for (const path of [
+    "tools.tinyfish.agent.runs.getRunById",
+    "tools.tinyfish.agent.runs.listRuns",
+    "tools.instabox.machines.readFiles",
+    "tools.instabox.machines.list",
+    "tools.tinyfish.fetch.root.fetchUrls",
+    "tools.tinyfish.search.root.search",
+  ])
+    assert.equal(
+      mcpCallIsDeclaredRead(path, undefined, { server: "executor" }),
+      true,
+    );
   assert.equal(mcpCallIsReadOnly("tools.instabox.machines.list"), true);
   assert.equal(mcpCallIsReadOnly("tools.tinyfish.fetch.root.fetchUrls"), true);
   assert.equal(mcpCallIsReadOnly("tools.github.repos.get_or_create"), false);
@@ -239,8 +253,11 @@ test("executor and a server with no tool list of its own let Executor decide app
   }
 });
 
-test("shipped jobs stay, and ASYNC_JOB_MANIFESTS replaces the same tool", () => {
-  const plain = loadManifests({});
+test("no job ships, the docs example loads from config.yaml, and ASYNC_JOB_MANIFESTS replaces the same tool", async () => {
+  const empty = await dir();
+  assert.deepEqual(loadManifests({ DATA_DIR: empty }), []);
+  const CONFIG_FILE = await exampleConfigFile();
+  const plain = loadManifests({ CONFIG_FILE });
   const tiny = plain.find(
     (item) => item.tool === "tools.tinyfish.agent.automation.runAsync",
   );
@@ -255,6 +272,7 @@ test("shipped jobs stay, and ASYNC_JOB_MANIFESTS replaces the same tool", () => 
     false,
   );
   const instabox = loadManifests({
+    CONFIG_FILE,
     INSTABOX_MACHINE_ID: "machine-123",
     INSTABOX_ACCOUNT_ID: "acc-test",
   }).find((item) => item.tool === "internal.instabox.codeTask");
@@ -267,6 +285,7 @@ test("shipped jobs stay, and ASYNC_JOB_MANIFESTS replaces the same tool", () => 
     },
   });
   const replaced = loadManifests({
+    CONFIG_FILE,
     ASYNC_JOB_MANIFESTS: JSON.stringify([
       {
         tool: "tools.tinyfish.agent.automation.runAsync",

@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { CronExpressionParser } from "cron-parser";
-import { ConversationBusyError, type Runtime } from "./runtime.js";
+import {
+  assistantTimeZone,
+  ConversationBusyError,
+  type Runtime,
+} from "./runtime.js";
 import { channelChat } from "./channel.js";
 import {
   isBlankMessage,
@@ -565,7 +569,9 @@ export class Tasks {
           : this.newDelivery(data.delivery);
       const delivery = this.creationDelivery(requestedDelivery, origin);
       const timezone = text(
-        data.timezone === undefined ? "America/Sao_Paulo" : data.timezone,
+        data.timezone === undefined
+          ? assistantTimeZone(this.runtime.options?.env)
+          : data.timezone,
         "Fuso",
         100,
       );

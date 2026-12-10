@@ -10,7 +10,7 @@ While the feature is on, the system prompt has one fixed rule. The model uses `s
 
 Example request: "compare three public RSS readers and tell me which one has the best OPML import". The model may send one task per reader to `subagent` and write the comparison itself from the three answers.
 
-The tool takes either `task` (one text) or `tasks` (a list of `{ "task": "..." }`, up to `max_parallel`). The tasks of one call run at the same time. Answers come back in order, as `## Task 1`, `## Task 2`, and so on. A task that fails does not drop the others: it shows as `[task 2 returned no answer: turn_limit]`, for example. Each answer is cut at about 6000 characters.
+The tool takes either `task` (one text) or `tasks` (a list of `{ "task": "..." }`, up to `max_parallel`). When `roles` are configured, it also accepts an optional `role` name (see [Roles](#roles)). The tasks of one call run at the same time. Answers come back in order, as `## Task 1`, `## Task 2`, and so on. A task that fails does not drop the others: it shows as `[task 2 returned no answer: turn_limit]`, for example. Each answer is cut at about 6000 characters.
 
 ## Configuration
 
@@ -27,6 +27,30 @@ subagents:
 Set `subagents.enabled` to `true` in that file and restart to register the tool.
 
 An invalid value is logged and keeps its default. No environment variable is involved.
+
+## Roles
+
+Optional named specialists can be declared under the top-level `roles` map in `$DATA_DIR/config.yaml` (read at startup; restart to apply). Roles work with `subagent` and `sandbox_code_task`:
+
+```yaml
+roles:
+  research:
+    instructions: "Use primary sources and cite them."
+    readOnly: true # default: true (subagent). Set false for a sandbox write role.
+    maxTurns: 8 # default: subagents.max_turns (1 to 20)
+    thinking: low # default: subagents.thinking (off, minimal, low, medium, high)
+    tools: [mcp__server__tool] # optional: exact model-facing MCP tool names
+  coder:
+    instructions: "Keep changes focused and run the relevant checks."
+    readOnly: false
+```
+
+- `instructions` is required (non-empty string). For `subagent`, it is prepended to the child's instructions; for `sandbox_code_task`, it is added to the job prompt.
+- `readOnly` defaults to `true`. Read roles (`readOnly: true`) run in `subagent`; write roles (`readOnly: false`) run in `sandbox_code_task` with `writes=true` and require approval in chat.
+- `maxTurns` (integer 1 to 20) and `thinking` (`off`, `minimal`, `low`, `medium`, or `high`) default to `subagents.max_turns` and `subagents.thinking`.
+- `tools` is optional. Each entry must be an exact model-facing MCP tool name (`mcp_<name>`). When non-empty, `subagent` refuses any MCP tool call outside that list (and still refuses non-read calls). Omit `tools` or use `[]` to allow every declared read tool.
+- Invalid `roles` maps or invalid individual role entries are logged and ignored.
+- Passing an unknown role, a write role to `subagent`, or a read-only role (or a write role without `writes=true`) to `sandbox_code_task` is refused.
 
 ## What a subagent can do
 

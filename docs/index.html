@@ -93,8 +93,8 @@
                 >
               </p>
               <p class="status">
-                Beta. Configuration and commands can still change between
-                releases.
+                v0.6.0 · Beta. Configuration and commands can still change
+                between releases.
               </p>
             </div>
           </div>
@@ -187,8 +187,8 @@
                 <p>
                   With the container up, run <code>npm run setup</code>. A fresh
                   container stays healthy while it waits. The menu lists the
-                  gateway, text model, image model, audio model, and MCP
-                  platform.
+                  gateway, text model, image model, audio model, MCP platform,
+                  and web search.
                 </p>
               </div>
               <figure class="shot">
@@ -196,7 +196,7 @@
                   src="assets/cli-1-inicio.png"
                   width="1200"
                   height="750"
-                  alt="Terminal showing the npm run setup main menu: gateway, text model, image model, audio model, and MCP platform."
+                  alt="Terminal showing the npm run setup main menu: gateway, text model, image model, audio model, MCP platform, and web search."
                   loading="lazy"
                   decoding="async"
                 />
@@ -208,7 +208,8 @@
               <div>
                 <h3>Choose a gateway</h3>
                 <p>
-                  Telegram or WhatsApp. Saving one turns the other off. An
+                  Telegram, WhatsApp (Baileys, QR), or WhatsApp via API
+                  (official agent platform). Saving one turns the others off. An
                   install that never chooses stays on Telegram.
                 </p>
                 <p>
@@ -373,8 +374,9 @@
             <div>
               <dt>Gateway</dt>
               <dd>
-                Telegram via the Bot API, or WhatsApp linked as a device. One
-                per install, with an allow list.
+                Telegram via the Bot API, WhatsApp linked as a device (Baileys),
+                or WhatsApp via API (official agent platform). One per install,
+                with an allow list.
               </dd>
             </div>
             <div>
@@ -433,10 +435,11 @@
             <div>
               <dt>Code tasks</dt>
               <dd>
-                <code>sandbox_code_task</code> runs a long coding job on an
-                Instabox machine. Off until you configure it. The repository
-                allow list starts empty. Every Instabox job needs approval to
-                run with write access.
+                <code>sandbox_code_task</code> runs a long coding job on a
+                configured sandbox (see <code>docs/jobs.md</code> for examples).
+                Off by default until you add it to <code>config.yaml</code>. The
+                repository allow list starts empty, and write jobs ask for
+                approval before starting.
               </dd>
             </div>
             <div>
@@ -481,9 +484,13 @@
                 <tr>
                   <td><code>/crons</code></td>
                   <td>
-                    List schedules. On WhatsApp, reply with a number to turn one
-                    on or off
+                    Manage schedules on Telegram, or toggle existing schedules
+                    on WhatsApp
                   </td>
+                </tr>
+                <tr>
+                  <td><code>/goal</code></td>
+                  <td>Watch for a condition or PR merge on Telegram</td>
                 </tr>
                 <tr>
                   <td><code>/new</code></td>
@@ -507,8 +514,63 @@
                   <td>Stop the current work</td>
                 </tr>
                 <tr>
+                  <td><code>/queue</code></td>
+                  <td>Hold a message for the next turn if the bot is busy</td>
+                </tr>
+                <tr>
+                  <td><code>/receipt</code></td>
+                  <td>
+                    Show a turn receipt, counting back from the latest (<code
+                      >/receipt [n]</code
+                    >)
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>/telemetry</code></td>
+                  <td>
+                    Show turn latency and token telemetry for the given hour
+                    window (<code>/telemetry [hours]</code>)
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>/proactivity</code></td>
+                  <td>
+                    Pause or resume proactive announcements and scheduled alerts
+                    (<code>on|off</code>)
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>/job</code></td>
+                  <td>
+                    Show the latest async job's state, elapsed time, and PR or
+                    error
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>/approvals</code></td>
+                  <td>List reads you have always allowed</td>
+                </tr>
+                <tr>
+                  <td><code>/revoke</code></td>
+                  <td>
+                    Remove an always-allow rule (<code>/revoke &lt;n&gt;</code>)
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>/memory</code></td>
+                  <td>Show saved memory</td>
+                </tr>
+                <tr>
+                  <td><code>/forget</code></td>
+                  <td>
+                    Remove matching lines from the Markdown memory (<code
+                      >/forget &lt;text&gt;</code
+                    >)
+                  </td>
+                </tr>
+                <tr>
                   <td><code>/help</code></td>
-                  <td>Show this list</td>
+                  <td>Show this list (<code>/start</code> shows the same)</td>
                 </tr>
               </tbody>
             </table>
@@ -533,10 +595,12 @@
             <details>
               <summary>Is the WhatsApp connection official?</summary>
               <p>
-                No. The gateway uses
+                There are two WhatsApp gateways. The QR/device option uses
                 <a href="https://github.com/WhiskeySockets/Baileys">Baileys</a>,
                 which speaks the unofficial WhatsApp Web protocol and can lead
-                to account restrictions.
+                to account restrictions. The optional
+                <strong>WhatsApp via API</strong> gateway uses WhatsApp's
+                official third-party agent platform (not end-to-end encrypted).
               </p>
             </details>
             <details>
