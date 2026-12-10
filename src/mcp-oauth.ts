@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { debuglog } from "node:util";
+import { assertPublicNetworkUrl, type LookupHost } from "./web-local.js";
 
 /**
  * OAuth 2.1 authorization-code + PKCE (S256) for a remote MCP with no API key
@@ -132,6 +133,17 @@ function httpsUrl(value: unknown) {
   } catch {
     return undefined;
   }
+}
+
+async function publicHttpsUrl(value: unknown, lookupHost?: LookupHost) {
+  const href = httpsUrl(value);
+  if (!href) return undefined;
+  try {
+    await assertPublicNetworkUrl(new URL(href), lookupHost);
+  } catch {
+    return undefined;
+  }
+  return href;
 }
 
 function executorApprovalLabel(mode: unknown) {
@@ -507,7 +519,11 @@ async function discoverMcpOauth(
   resource: string,
   fetchImpl: FetchImpl,
   executor?: boolean,
+  lookupHost?: LookupHost,
 ) {
+  const publicResource = await publicHttpsUrl(resource, lookupHost);
+  if (!publicResource) startError();
+  resource = publicResource;
   const audience = executor ? executorAudience(resource) : undefined;
   if (executor && !audience) startError();
   let doc = await readJson(
@@ -531,10 +547,11 @@ async function discoverMcpOauth(
     } catch {
       startError();
     }
-    const link = httpsUrl(
+    const link = await publicHttpsUrl(
       /resource_metadata="([^"]+)"/i.exec(
         probe.headers.get("www-authenticate") ?? "",
       )?.[1],
+      lookupHost,
     );
     await probe.body?.cancel().catch(() => undefined);
     doc = link ? await readJson(link, fetchImpl) : undefined;
@@ -545,22 +562,32 @@ async function discoverMcpOauth(
     authorization_servers?: unknown[];
     scopes_supported?: unknown[];
   };
-  const published = httpsUrl(metadata.resource);
+  const published = await publicHttpsUrl(metadata.resource, lookupHost);
   // RFC 9728: a published resource identifier must be the one we asked for.
   if (executor) {
     if (!published || executorAudience(published) !== audience) startError();
-  } else if (published && !sameHttps(published, resource)) startError();
-  const issuer = httpsUrl(metadata.authorization_servers?.[0]);
+  } else if (
+    metadata.resource !== undefined &&
+    (!published || !sameHttps(published, resource))
+  )
+    startError();
+  const issuer = await publicHttpsUrl(
+    metadata.authorization_servers?.[0],
+    lookupHost,
+  );
   if (!issuer) startError();
   const as = (await readJson(
     wellKnown("oauth-authorization-server", issuer),
     fetchImpl,
   )) as Record<string, unknown> | undefined;
-  const publishedIssuer = httpsUrl(as?.issuer);
+  const publishedIssuer = await publicHttpsUrl(as?.issuer, lookupHost);
   // RFC 8414: issuer in the metadata must be the issuer we fetched.
   if (!publishedIssuer || !sameHttps(publishedIssuer, issuer)) startError();
-  const authorizationEndpoint = httpsUrl(as?.authorization_endpoint);
-  const tokenEndpoint = httpsUrl(as?.token_endpoint);
+  const authorizationEndpoint = await publicHttpsUrl(
+    as?.authorization_endpoint,
+    lookupHost,
+  );
+  const tokenEndpoint = await publicHttpsUrl(as?.token_endpoint, lookupHost);
   if (!authorizationEndpoint || !tokenEndpoint) startError();
   const methods = as?.code_challenge_methods_supported;
   if (Array.isArray(methods) && !methods.includes("S256"))
@@ -568,7 +595,12 @@ async function discoverMcpOauth(
   const authMethods = as?.token_endpoint_auth_methods_supported;
   if (Array.isArray(authMethods) && !authMethods.includes("none"))
     throw new McpOauthError("This MCP server requires a client secret.");
-  const registrationEndpoint = httpsUrl(as?.registration_endpoint);
+  const registrationEndpoint = await publicHttpsUrl(
+    as?.registration_endpoint,
+    lookupHost,
+  );
+  if (as?.registration_endpoint !== undefined && !registrationEndpoint)
+    startError();
   const scopes = Array.isArray(metadata.scopes_supported)
     ? metadata.scopes_supported.filter(
         (value): value is string =>
@@ -695,8 +727,8 @@ export async function refreshOauthCredential(
   const executorUrl = executorCredentialUrl(credential);
   if (executorUrl) {
     const grant = await executorGrant(executorUrl, tokens.access, fetchImpl);
+    if (!grant.ok) return { ok: false, invalid: grant.invalid === true };
     if (
-      !grant.ok ||
       grant.connectionId !== credential.connectionId ||
       grant.organizationId !== credential.organizationId
     )
@@ -710,9 +742,9 @@ async function executorGrant(
   access: string,
   fetchImpl: FetchImpl,
 ) {
-  const rejectedGrant = (reason: string) => {
+  const rejectedGrant = (reason: string, invalid = false) => {
     executorOauthDebug("GET /mcp/whoami rejected: %s", reason);
-    return { ok: false as const, reason };
+    return { ok: false as const, reason, invalid };
   };
   const endpoint = executorOauthUrl(resource);
   if (!endpoint) return rejectedGrant("The Executor MCP URL is invalid.");
@@ -727,7 +759,10 @@ async function executorGrant(
   }).catch(() => undefined);
   if (!response) return rejectedGrant("GET /mcp/whoami could not be reached.");
   if (!response.ok)
-    return rejectedGrant(`GET /mcp/whoami returned HTTP ${response.status}.`);
+    return rejectedGrant(
+      `GET /mcp/whoami returned HTTP ${response.status}.`,
+      response.status === 401 || response.status === 403,
+    );
   const body = (await response.json().catch(() => undefined)) as
     | {
         access?: { kind?: unknown; id?: unknown };
@@ -775,6 +810,7 @@ async function executorGrant(
   if (connection !== null && connection !== connectionId)
     return rejectedGrant(
       "The granted scoped connection does not match the MCP URL.",
+      true,
     );
   if (!executorApprovalLabel(reportedMode))
     return rejectedGrant(
@@ -797,6 +833,7 @@ export async function beginMcpOauthLogin(input: {
   now?: number;
   random?: Random;
   executor?: boolean;
+  lookupHost?: LookupHost;
 }) {
   const fetchImpl = input.fetchImpl ?? fetch;
   const now = input.now ?? Date.now();
@@ -810,6 +847,7 @@ export async function beginMcpOauthLogin(input: {
     input.resource,
     fetchImpl,
     input.executor,
+    input.lookupHost,
   );
   const scope = input.executor ? "mcp offline_access" : endpoints.scope;
   let clientId = existing?.clientId;
@@ -1001,6 +1039,7 @@ export async function promptMcpOauthLogin(
   },
   existing?: McpOauthCredential,
   fetchImpl: FetchImpl = fetch,
+  lookupHost?: LookupHost,
 ) {
   if (existing?.refresh) {
     const answer = (
@@ -1016,6 +1055,7 @@ export async function promptMcpOauthLogin(
     ...profile,
     existing,
     fetchImpl,
+    lookupHost,
   });
   const keepExisting =
     existing &&
@@ -1049,6 +1089,7 @@ export async function ensureMcpOauthAccess(input: {
   executor?: boolean;
   fetchImpl?: FetchImpl;
   now?: number;
+  lookupHost?: LookupHost;
   notify: (text: string, id: string) => void;
 }) {
   const fetchImpl = input.fetchImpl ?? fetch;
@@ -1114,6 +1155,7 @@ export async function ensureMcpOauthAccess(input: {
         existing: credential,
         fetchImpl,
         now,
+        lookupHost: input.lookupHost,
       });
       credential = started.credential;
       url = started.url;
@@ -1137,6 +1179,7 @@ export function withOauthBearer<
   vault: OauthVault,
   notify: (text: string, id: string) => void,
   fetchImpl?: FetchImpl,
+  lookupHost?: LookupHost,
 ): Array<
   T & { resolveToken?: () => Promise<string>; oauthBinding?: () => string }
 > {
@@ -1168,6 +1211,7 @@ export function withOauthBearer<
           vault,
           provider,
           fetchImpl,
+          lookupHost,
           notify,
         }),
     };

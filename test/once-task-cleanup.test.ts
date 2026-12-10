@@ -215,24 +215,3 @@ test("an unknown ONCE_TASK_CLEANUP value falls back to disable and warns", async
     await f.close();
   }
 });
-
-test("delete also applies to a one-off whose precheck skipped the turn", async (t) => {
-  t.mock.method(console, "info", () => {});
-  const f = await fixture("delete");
-  try {
-    const task = await f.tasks.create({
-      ...once,
-      precheck: [
-        process.execPath,
-        "-e",
-        "process.stdout.write('{\"run\":false}')",
-      ],
-    });
-    f.time = task.nextRun!;
-    await f.tasks.tick();
-    assert.equal(f.runs(task.id)[0]!.state, "done");
-    assert.equal(f.row(task.id).deleted, 1);
-  } finally {
-    await f.close();
-  }
-});

@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Removed scheduled-task prechecks. `tasks_create` no longer accepts a `precheck` argv; legacy rows keep the database column but never execute it, and the first scheduled occurrence logs once per task that the precheck was ignored.
+- Executor OAuth refresh keeps the stored access and refresh tokens when `GET /mcp/whoami` cannot be reached or returns HTTP 5xx. Only HTTP 401/403 or a different scoped connection/organization invalidates the credential.
+- MCP OAuth discovery refuses resource metadata, issuer, authorization, token, and registration URLs whose host is a private, loopback, link-local, CGNAT, ULA, or metadata IP, including hostnames that resolve to one.
 - Updated vulnerable transitive dependencies (`zod`, `body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `minimatch`, `cross-spawn` 7.1.2, `ws` 8.23.2). Remaining `npm audit` findings are 4 moderate advisories in the `node-html-markdown` → `node-html-parser` → `css-select` → `css-what` chain, which currently have no non-breaking fix.
 - Instabox code tasks reject `.` and `..` repository segments and branch names that could be read as git options or refspecs, both in the bot and in `run-job.sh`.
 - `sandbox_code_task` write access is now scoped. `writes=true` alone grants push only; a pull request or a comment must be requested with `allow: { pr: true }` or `allow: { comment: true }`. The approval card lists the granted operations (`permite somente: …`), the job prompt ends with the same list and forbids the rest, and an incoherent grant (`push: false`, an unknown scope, `allow` without `writes=true`) is refused. `run-job.sh` opens a pull request only when `allow.pr` is true; reinstall it on the machine for that to take effect. The agent's own `git`/`gh` calls are still governed only by the prompt.

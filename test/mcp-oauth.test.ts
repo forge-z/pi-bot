@@ -30,6 +30,7 @@ import { readStoredAggregators, writeStoredAggregators } from "../src/setup.js";
 
 const NOW = 1_700_000_000_000;
 const REDIRECT = MCP_OAUTH_REDIRECT_URI;
+const publicLookupHost = async () => [{ address: "93.184.216.34" }];
 const EXECUTOR_ISSUER = "https://executor.sh/api/auth";
 const EXECUTOR_AUTH = "https://app.executor.sh/api/auth/oauth2";
 
@@ -184,6 +185,7 @@ test("Executor setup sends scope, validates its issuer, and only saves a scoped 
     },
     undefined,
     executorFetch(),
+    publicLookupHost,
   );
   assert.equal(result, "signed-in");
   assert.ok(
@@ -213,6 +215,7 @@ test("Executor rejects a mismatched issuer, full grants, and incompatible approv
   const started = await beginMcpOauthLogin({
     ...EXECUTOR_OAUTH_PROFILE,
     fetchImpl: executorFetch(),
+    lookupHost: publicLookupHost,
   });
   const callback = `${REDIRECT}?code=ok&state=${started.credential.pending?.state}`;
   const wrongIssuer = await completeOauthPaste(
@@ -271,6 +274,7 @@ test("Executor accepts Automatic only for a verified scoped connection", async (
       ...EXECUTOR_OAUTH_PROFILE,
       resource,
       fetchImpl,
+      lookupHost: publicLookupHost,
     });
     const callback = `${REDIRECT}?code=ok&state=${started.credential.pending?.state}`;
     const login = await completeOauthPaste(
@@ -325,6 +329,7 @@ test("Executor OAuth wins over saved and environment PATs only in OAuth mode", a
     vault,
     () => {},
     executorFetch(),
+    publicLookupHost,
   );
   assert.equal(oauth.url, EXECUTOR_MCP_URL);
   assert.equal(oauth.token, undefined);
@@ -370,6 +375,7 @@ test("Executor OAuth authorizes, persists and refreshes the entered scoped endpo
     ...EXECUTOR_OAUTH_PROFILE,
     resource,
     fetchImpl,
+    lookupHost: publicLookupHost,
   });
   assert.equal(new URL(started.url).searchParams.get("resource"), audience);
   const callback = `${REDIRECT}?code=ok&state=${started.credential.pending?.state}`;
@@ -447,6 +453,7 @@ test("authorization URL is PKCE S256 on the fixed loopback port and carries no s
       }
       return undefined;
     }),
+    lookupHost: publicLookupHost,
   });
   const posted = JSON.parse(registration) as {
     redirect_uris: string[];
@@ -628,6 +635,78 @@ test("token refresh exchanges the refresh token and does not follow a redirect",
   }
 });
 
+test("Executor whoami transient failures keep tokens while 401 invalidates them", async () => {
+  const stored = credential({
+    access: "expired-access-secret",
+    refresh: "refresh-secret",
+    expires: NOW - 1,
+    clientId: "executor-client",
+    tokenEndpoint: EXECUTOR_AUTH + "/token",
+    resource: EXECUTOR_MCP_URL,
+    executorUrl: EXECUTOR_MCP_URL,
+    connectionId: "conn-1",
+    organizationId: "org-1",
+    grantBinding: "verified-grant",
+  });
+  const refreshFetch = (whoami: () => Promise<Response>): typeof fetch => {
+    return async (input) => {
+      const url = String(input);
+      if (url === EXECUTOR_AUTH + "/token")
+        return jsonResponse(200, {
+          access_token: "next-access-secret",
+          refresh_token: "next-refresh-secret",
+          expires_in: 3600,
+        });
+      if (url === `${EXECUTOR_MCP_URL}/whoami`) return whoami();
+      assert.fail(`Unexpected request: ${url}`);
+    };
+  };
+  for (const [name, whoami] of [
+    ["HTTP 503", async () => new Response(null, { status: 503 })],
+    [
+      "a network error",
+      async () => {
+        throw new Error("network");
+      },
+    ],
+  ] as const) {
+    const result = await refreshOauthCredential(
+      stored,
+      refreshFetch(whoami),
+      NOW,
+    );
+    assert.deepEqual(result, { ok: false, invalid: false }, name);
+  }
+
+  const vault = memoryVault(stored);
+  const notices: string[] = [];
+  await assert.rejects(
+    ensureMcpOauthAccess({
+      vault,
+      provider: EXECUTOR_OAUTH_CREDENTIAL,
+      resource: EXECUTOR_MCP_URL,
+      redirectUri: REDIRECT,
+      name: "Executor",
+      executor: true,
+      fetchImpl: refreshFetch(async () => new Response(null, { status: 503 })),
+      now: NOW,
+      notify: (text) => notices.push(text),
+    }),
+    /could not be refreshed/,
+  );
+  assert.equal(vault.current.access, "expired-access-secret");
+  assert.equal(vault.current.refresh, "refresh-secret");
+  assert.equal(vault.current.refreshNotice, true);
+  assert.equal(notices.length, 1);
+
+  const revoked = await refreshOauthCredential(
+    stored,
+    refreshFetch(async () => new Response(null, { status: 401 })),
+    NOW,
+  );
+  assert.deepEqual(revoked, { ok: false, invalid: true });
+});
+
 test("a rejected refresh is dropped once, and a blip keeps the refresh token", async () => {
   const notices: string[] = [];
   const vault = memoryVault(
@@ -661,6 +740,7 @@ test("a rejected refresh is dropped once, and a blip keeps the refresh token", a
       name: "Upsy",
       fetchImpl,
       now: NOW,
+      lookupHost: publicLookupHost,
       notify: (text) => notices.push(text),
     });
   await assert.rejects(access, /MCP sign-in is waiting/);
@@ -845,6 +925,161 @@ test("Upsy on the volume is listed like the other MCP servers", async () => {
   }
 });
 
+test("OAuth discovery refuses private networks in literal and resolved issuer hosts", async () => {
+  const resource = "https://public.example/mcp";
+  const lookupHost = async (host: string) => [
+    { address: host === "private-172.test" ? "172.16.0.1" : "93.184.216.34" },
+  ];
+  const discoveryFetch = (issuer: string): typeof fetch => {
+    const issuerUrl = new URL(issuer);
+    const registration = "https://issuer.example/oauth/register";
+    return async (input) => {
+      const url = String(input);
+      if (
+        url ===
+        "https://public.example/.well-known/oauth-protected-resource/mcp"
+      )
+        return jsonResponse(200, {
+          resource,
+          authorization_servers: [issuer],
+        });
+      if (
+        url ===
+        `${issuerUrl.origin}/.well-known/oauth-authorization-server${issuerUrl.pathname}`
+      )
+        return jsonResponse(200, {
+          issuer,
+          authorization_endpoint: "https://issuer.example/oauth/authorize",
+          token_endpoint: "https://issuer.example/oauth/token",
+          registration_endpoint: registration,
+        });
+      if (url === registration) return jsonResponse(201, { client_id: "cid" });
+      assert.fail(`Unexpected request: ${url}`);
+    };
+  };
+  for (const [name, host] of [
+    ["IPv4 loopback", "127.0.0.1"],
+    ["IPv6 loopback", "[::1]"],
+    ["IPv4 link-local metadata", "169.254.169.254"],
+    ["IPv6 link-local", "[fe80::1]"],
+    ["RFC1918 10/8", "10.0.0.1"],
+    ["RFC1918 172.16/12 by name", "private-172.test"],
+    ["RFC1918 192.168/16", "192.168.0.1"],
+    ["CGNAT 100.64/10", "100.64.0.1"],
+    ["IPv6 ULA", "[fc00::1]"],
+  ] as const) {
+    const issuer = `https://${host}/auth`;
+    await assert.rejects(
+      beginMcpOauthLogin({
+        resource,
+        redirectUri: REDIRECT,
+        fetchImpl: discoveryFetch(issuer),
+        lookupHost,
+      }),
+      /MCP sign-in could not start/,
+      name,
+    );
+  }
+  const publicLogin = await beginMcpOauthLogin({
+    resource,
+    redirectUri: REDIRECT,
+    fetchImpl: discoveryFetch("https://issuer.example/auth"),
+    lookupHost,
+  });
+  assert.ok(new URL(publicLogin.url).searchParams.get("code_challenge"));
+});
+
+test("OAuth discovery refuses private resource_metadata, token, and registration endpoints", async () => {
+  const resource = "https://public.example/mcp";
+  const issuer = "https://issuer.example/auth";
+  const lookupHost = async () => [{ address: "93.184.216.34" }];
+  const login = (overrides: {
+    tokenEndpoint?: string;
+    registrationEndpoint?: string;
+  }) => {
+    const tokenEndpoint =
+      overrides.tokenEndpoint ?? "https://issuer.example/oauth/token";
+    const registrationEndpoint =
+      overrides.registrationEndpoint ?? "https://issuer.example/oauth/register";
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (
+        url ===
+        "https://public.example/.well-known/oauth-protected-resource/mcp"
+      )
+        return jsonResponse(200, {
+          resource,
+          authorization_servers: [issuer],
+        });
+      if (
+        url ===
+        "https://issuer.example/.well-known/oauth-authorization-server/auth"
+      )
+        return jsonResponse(200, {
+          issuer,
+          authorization_endpoint: "https://issuer.example/oauth/authorize",
+          token_endpoint: tokenEndpoint,
+          registration_endpoint: registrationEndpoint,
+        });
+      if (url === registrationEndpoint)
+        return jsonResponse(201, { client_id: "cid" });
+      assert.fail(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+    return beginMcpOauthLogin({
+      resource,
+      redirectUri: REDIRECT,
+      fetchImpl,
+      lookupHost,
+    });
+  };
+  await assert.rejects(
+    login({ tokenEndpoint: "https://169.254.169.254/latest/token" }),
+    /MCP sign-in could not start/,
+  );
+  await assert.rejects(
+    login({ registrationEndpoint: "https://10.0.0.1/register" }),
+    /MCP sign-in could not start/,
+  );
+
+  const metadataUrl = "https://192.168.0.1/oauth-metadata";
+  let metadataFetched = false;
+  const metadataFetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    const url = String(input);
+    if (
+      url === "https://public.example/.well-known/oauth-protected-resource/mcp"
+    )
+      return new Response(null, { status: 404 });
+    if (url === resource && init?.method === "POST")
+      return new Response(null, {
+        status: 401,
+        headers: {
+          "www-authenticate": `Bearer resource_metadata="${metadataUrl}"`,
+        },
+      });
+    if (url === metadataUrl) {
+      metadataFetched = true;
+      return jsonResponse(200, {
+        resource,
+        authorization_servers: [issuer],
+      });
+    }
+    assert.fail(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+  await assert.rejects(
+    beginMcpOauthLogin({
+      resource,
+      redirectUri: REDIRECT,
+      fetchImpl: metadataFetch,
+      lookupHost,
+    }),
+    /MCP sign-in could not start/,
+  );
+  assert.equal(metadataFetched, false);
+});
+
 test("discovery rejects a resource or issuer that does not match the request", async () => {
   const login = (onRequest: Parameters<typeof discoveryFetch>[0]) =>
     beginMcpOauthLogin({
@@ -852,6 +1087,7 @@ test("discovery rejects a resource or issuer that does not match the request", a
       redirectUri: REDIRECT,
       now: NOW,
       fetchImpl: discoveryFetch(onRequest),
+      lookupHost: publicLookupHost,
     });
   await assert.rejects(
     () =>
@@ -912,6 +1148,7 @@ test("promptMcpOauthLogin does not retain stale tokens when switching to a new E
         },
         existing,
         executorFetch(scopedGrant, newUrl),
+        publicLookupHost,
       ),
     /callback|URL/i,
   );
