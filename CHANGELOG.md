@@ -19,12 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Removed scheduled-task prechecks. `tasks_create` no longer accepts a `precheck` argv; legacy rows keep the database column but never execute it, and the first scheduled occurrence logs once per task that the precheck was ignored.
+- Executor OAuth refresh keeps the stored access and refresh tokens when `GET /mcp/whoami` cannot be reached or returns HTTP 5xx. Only HTTP 401/403 or a different scoped connection/organization invalidates the credential.
+- MCP OAuth discovery refuses resource metadata, issuer, authorization, token, and registration URLs whose host is a private, loopback, link-local, CGNAT, ULA, or metadata IP, including hostnames that resolve to one.
 - Updated vulnerable transitive dependencies (`zod`, `body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `minimatch`, `cross-spawn` 7.1.2, `ws` 8.23.2). Remaining `npm audit` findings are 4 moderate advisories in the `node-html-markdown` → `node-html-parser` → `css-select` → `css-what` chain, which currently have no non-breaking fix.
 - Instabox code tasks reject `.` and `..` repository segments and branch names that could be read as git options or refspecs, both in the bot and in `run-job.sh`.
 - `sandbox_code_task` write access is now scoped. `writes=true` alone grants push only; a pull request or a comment must be requested with `allow: { pr: true }` or `allow: { comment: true }`. The approval card lists the granted operations (`permite somente: …`), the job prompt ends with the same list and forbids the rest, and an incoherent grant (`push: false`, an unknown scope, `allow` without `writes=true`) is refused. `run-job.sh` opens a pull request only when `allow.pr` is true; reinstall it on the machine for that to take effect. The agent's own `git`/`gh` calls are still governed only by the prompt.
 
 ### Changed
 
+- Default timezone is now `UTC` when `TZ` is unset or invalid, matching long-term memory, `.env.example`, and the container default (previously `America/Sao_Paulo` in the assistant prompt, job tick clock, and new schedules). Existing saved schedules keep their stored timezone.
+- `config.default.yaml` no longer ships provider-specific `async_jobs` (`tinyfish`, `instabox_status`) or `sandbox_code_task` defaults; without `sandbox_code_task` configured, that tool is not registered. Complete copy-paste examples now live in [docs/jobs.md](docs/jobs.md).
 - Sandbox code tasks take their write policy, allowlist environment variable, and launcher exit-code path from `sandbox_code_task` configuration. The shipped sandbox keeps its write approval and its legacy repository allowlist fallback.
 - `/telemetria` was renamed to `/telemetry`; the telemetry report is in English, internal turns are excluded from its metrics, and context per request is shown.
 - Updated the agent runtime to [Pi v1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0): `pi-ai`, `pi-durable`, and `chord` 1.9.0. `durable.sqlite` stays on SQLite schema 3, so the 1.8.0 volume needs no migration and an image on 1.8.0 still reads it. The model catalog goes from 1,841 to 1,887 entries: Google AI Ultra brings Gemini 4 Hydrogen, Neon and Carbon plus Gemini 3.5 Flash-Lite, offered only through that plan sign-in, so the setup API-key menu still leaves it out; OpenRouter adds the Claude Mythos 5, 5.1 and 5.2 entries; the OpenCode catalog drops `claude-sonnet-4-5`, and OpenCode Go drops `hy3` and `hy4-preview`. A saved conversation keeps its model.

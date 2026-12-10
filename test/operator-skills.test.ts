@@ -18,6 +18,7 @@ import {
   READ_SKILL_TOOL_NAME,
 } from "../src/operator-skills.js";
 import { Runtime } from "../src/runtime.js";
+import { EXAMPLE_CONFIG, withExample } from "./example-config.js";
 
 const gateway = { catalog: async () => [] };
 
@@ -151,9 +152,11 @@ test("a listed skill is appended after the base instructions and stays on a sche
   const body = "List what is still open from the week and what can wait.";
   try {
     await skillFile(root, "weekly-review", body);
+    // The sandbox section comes from the docs example; config.default.yaml ships none.
+    await writeFile(join(plain, "config.yaml"), EXAMPLE_CONFIG);
     await writeFile(
       join(root, "config.yaml"),
-      "skills:\n  always:\n    - weekly-review\n",
+      withExample("skills:\n  always:\n    - weekly-review\n"),
     );
     const baseline = (await promptFor(plain))[0];
     const catalog = operatorSkillCatalog(loadOperatorSkills(env(root)));

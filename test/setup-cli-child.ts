@@ -15,6 +15,10 @@ registerHooks({
 });
 
 if (process.env.SETUP_TEST_EXECUTOR === "1") {
+  const dnsPromises = await import("node:dns/promises");
+  dnsPromises.default.lookup = (async () => [
+    { address: "93.184.216.34", family: 4 },
+  ]) as unknown as typeof dnsPromises.default.lookup;
   const resource = "https://executor.example/mcp?connection=bot";
   const issuer = "https://executor.example/auth";
   globalThis.fetch = async (input) => {

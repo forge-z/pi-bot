@@ -9,6 +9,7 @@ import {
   scheduledApprovalRefusal,
   stableJson,
 } from "../src/guards.js";
+import { exampleConfigFile } from "./example-config.js";
 
 test("stable JSON ignores object key order but not array order", () => {
   assert.equal(stableJson({ b: 1, a: 2 }), stableJson({ a: 2, b: 1 }));
@@ -184,7 +185,11 @@ test("runtime refuses the sixth identical tool call in one turn", async () => {
     dir,
     gateway: { catalog: async () => [] },
     models,
-    env: { INSTABOX_MACHINE_ID: "machine-1" },
+    // The sandbox hint needs a sandbox; config.default.yaml ships none.
+    env: {
+      INSTABOX_MACHINE_ID: "machine-1",
+      CONFIG_FILE: await exampleConfigFile(),
+    },
   });
   try {
     const id = await app.create();

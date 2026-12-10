@@ -23,6 +23,7 @@ import {
 } from "../src/proactivity.js";
 import { isInputInvalid, programPayload } from "../src/executor-result.js";
 import type { Runtime } from "../src/runtime.js";
+import { EXAMPLE_CONFIG, withExample } from "./example-config.js";
 
 const TOOL = "tinyfish_mcp.user.exampleTinyfishMcp.run_web_automation";
 const SERVER = "tinyfish_mcp.user.exampleTinyfishMcp";
@@ -79,7 +80,12 @@ async function fixture(
   pages: unknown[][] = [],
   env: Record<string, string | undefined> = {},
 ) {
+  const dir = await mkdtemp(join(tmpdir(), "pi-pending-jobs-"));
+  // config.default.yaml ships no job: the TinyFish and Instabox manifests come
+  // from the docs example, unless the test names its own DATA_DIR.
+  await writeFile(join(dir, "config.yaml"), EXAMPLE_CONFIG);
   env = {
+    DATA_DIR: dir,
     ASYNC_JOB_MANIFESTS: JSON.stringify([RECONCILE_MANIFEST]),
     ...env,
   };
@@ -92,7 +98,6 @@ async function fixture(
       },
     ],
   };
-  const dir = await mkdtemp(join(tmpdir(), "pi-pending-jobs-"));
   let store = new Store(dir);
   const submissions: {
     conversationId: string;
@@ -2464,7 +2469,9 @@ test("async job timeout and poll use config.yaml, with env as an override", asyn
   const root = await mkdtemp(join(tmpdir(), "pi-job-timing-"));
   await writeFile(
     join(root, "config.yaml"),
-    ["async_job:", "  timeout_min: 10", "  poll_seconds: 8", ""].join("\n"),
+    withExample(
+      ["async_job:", "  timeout_min: 10", "  poll_seconds: 8", ""].join("\n"),
+    ),
   );
   const instabox = {
     INSTABOX_MACHINE_ID: "machine-123",

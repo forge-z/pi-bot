@@ -1,4 +1,4 @@
-import { lookup } from "node:dns";
+import dns from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
@@ -44,21 +44,55 @@ function publicAddress(address: string) {
   );
 }
 
+export type LookupHost = (
+  host: string,
+) => Promise<Array<{ address: string; family?: number }>>;
+
+export async function lookupPublicHost(host: string) {
+  const addresses = await dns.lookup(host.endsWith(".") ? host : `${host}.`, {
+    all: true,
+  });
+  if (!addresses[0] || addresses.some(({ address }) => !publicAddress(address)))
+    throw new LocalPageError("page does not resolve to a public IP address");
+  return addresses;
+}
+
+function publicUrlHost(url: URL) {
+  return url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+}
+
+function publicHost(host: string) {
+  return isIP(host)
+    ? publicAddress(host)
+    : host.includes(".") &&
+        !/\.(?:localhost|local|internal|home\.arpa)$/i.test(host);
+}
+
 function assertPublicUrl(url: URL) {
-  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const host = publicUrlHost(url);
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
     url.password ||
     url.port ||
-    (isIP(host)
-      ? !publicAddress(host)
-      : !host.includes(".") ||
-        /\.(?:localhost|local|internal|home\.arpa)$/i.test(host))
+    !publicHost(host)
   )
     throw new LocalPageError(
       "Local extraction requires a public HTTP or HTTPS URL on a standard port",
     );
+}
+
+export async function assertPublicNetworkUrl(
+  url: URL,
+  lookupHost: LookupHost = lookupPublicHost,
+) {
+  const host = publicUrlHost(url);
+  if (!publicHost(host))
+    throw new LocalPageError("URL host is not a public network address");
+  if (isIP(host)) return;
+  const addresses = await lookupHost(host);
+  if (!addresses[0] || addresses.some(({ address }) => !publicAddress(address)))
+    throw new LocalPageError("page does not resolve to a public IP address");
 }
 
 type LocalResponse = {
@@ -86,26 +120,13 @@ const getPublicPage: LocalGet = (url, signal) =>
           "User-Agent": "Mozilla/5.0 (compatible; pi-web-extract/1.0)",
         },
         lookup(host, options, done) {
-          lookup(
-            host.endsWith(".") ? host : `${host}.`,
-            { all: true },
-            (error, addresses) => {
-              if (error) return done(error, "", 0);
-              const first = addresses[0];
-              if (
-                !first ||
-                addresses.some(({ address }) => !publicAddress(address))
-              )
-                return done(
-                  new LocalPageError(
-                    "page does not resolve to a public IP address",
-                  ),
-                  "",
-                  0,
-                );
+          lookupPublicHost(host).then(
+            (addresses) => {
+              const first = addresses[0]!;
               if (options.all) done(null, addresses);
               else done(null, first.address, first.family);
             },
+            (error) => done(error, "", 0),
           );
         },
         signal,

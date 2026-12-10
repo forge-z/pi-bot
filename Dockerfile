@@ -3,11 +3,13 @@ WORKDIR /app
 COPY --chmod=0644 package*.json ./
 RUN --mount=type=secret,id=npm_ca \
     if [ -f /run/secrets/npm_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/npm_ca; fi; npm ci --no-audit --no-fund
-COPY tsconfig.json ./
+COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 COPY scripts/write-build-info.mjs ./scripts/
-# No commit build args: the platform injects the SHA at deploy time and src/app-info.ts
-# reads it at runtime (SOURCE_COMMIT / COOLIFY_COMMIT / git).
+# Optional. docker-compose.yml passes it; write-build-info.mjs stores it in
+# dist/build-info.json. Without it src/app-info.ts reads SOURCE_COMMIT /
+# COOLIFY_COMMIT at runtime.
+ARG SOURCE_COMMIT
 RUN npm run build
 
 FROM node:24-bookworm-slim AS runtime

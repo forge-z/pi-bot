@@ -211,7 +211,7 @@ test("cancelling an active model request does not call the fallback", async () =
 test("the date line is the calendar day in TZ, with no clock time", () => {
   const now = new Date("2026-11-09T18:00:00Z");
   const fallback = assistantClock({}, now);
-  assert.match(fallback, /America\/Sao_Paulo/);
+  assert.match(fallback, /\(UTC\)/);
   assert.match(fallback, /November 9, 2026/);
   assert.match(fallback, /tomorrow/);
   assert.doesNotMatch(fallback, /\d{2}:\d{2}/);
@@ -226,7 +226,14 @@ test("the date line is the calendar day in TZ, with no clock time", () => {
     assistantClock({ TZ: "UTC" }, new Date("2026-11-10T00:00:00Z")),
     /November 10, 2026/,
   );
-  assert.match(assistantClock({ TZ: "Not/AZone" }, now), /America\/Sao_Paulo/);
+  assert.match(
+    assistantClock(
+      { TZ: "America/Sao_Paulo" },
+      new Date("2026-11-10T01:00:00Z"),
+    ),
+    /November 9, 2026 \(America\/Sao_Paulo\)/,
+  );
+  assert.match(assistantClock({ TZ: "Not/AZone" }, now), /\(UTC\)/);
 });
 
 test("the system prompt has no per-turn clock section", async () => {

@@ -812,7 +812,11 @@ test("both primary and fallback choices validate by operation, and provider env 
       join(dir, "config.yaml"),
       "web:\n  search: [local]\n  extract: [brave]\n",
     );
-    assert.deepEqual(loadHarnessConfig(env).web, config);
+    // Invalid choices fall back to the order shipped in config.default.yaml.
+    assert.deepEqual(loadHarnessConfig(env).web, {
+      search: ["exa", "context"],
+      extract: ["exa", "context"],
+    });
   } finally {
     db.close();
     await rm(dir, { recursive: true, force: true });

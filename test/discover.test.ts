@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveTemplates } from "../src/discover.js";
 import { loadManifests } from "../src/job-manifest.js";
+import { exampleConfigFile } from "./example-config.js";
+
+// config.default.yaml ships no discovery steps: they come from the docs example.
+const CONFIG_FILE = await exampleConfigFile();
 
 type Call = {
   server: string;
@@ -69,7 +73,7 @@ function observed(env: Record<string, string | undefined>) {
 }
 
 test("discovery ignores a suspended machine and uses the only running one", async () => {
-  const env: Record<string, string | undefined> = {};
+  const env: Record<string, string | undefined> = { CONFIG_FILE };
   const { calls, call } = script([
     { id: "m-suspended", name: "suspended-box", state: "suspended" },
     { id: "m-work", name: "work", state: "running" },
@@ -88,7 +92,7 @@ test("discovery ignores a suspended machine and uses the only running one", asyn
 });
 
 test("discovery uses the only running machine when the name is absent", async () => {
-  const env: Record<string, string | undefined> = {};
+  const env: Record<string, string | undefined> = { CONFIG_FILE };
   const { call } = script([
     { id: "m-a", name: "alpha", state: "suspended" },
     { id: "m-b", name: "beta", state: "running" },
@@ -99,7 +103,7 @@ test("discovery uses the only running machine when the name is absent", async ()
 });
 
 test("discovery fails and lists the machines when the choice is ambiguous", async () => {
-  const env: Record<string, string | undefined> = {};
+  const env: Record<string, string | undefined> = { CONFIG_FILE };
   const { calls, call } = script([
     { id: "m-1", name: "alpha", state: "running" },
     { id: "m-2", name: "beta", state: "running" },
@@ -117,6 +121,7 @@ test("discovery fails and lists the machines when the choice is ambiguous", asyn
 
 test("set env vars override discovery", async () => {
   const env = {
+    CONFIG_FILE,
     INSTABOX_MACHINE_ID: "m-env",
     INSTABOX_ACCOUNT_ID: "acc-env",
   };
@@ -137,7 +142,7 @@ test("set env vars override discovery", async () => {
 });
 
 test("more than one account is an error that lists them", async () => {
-  const env: Record<string, string | undefined> = {};
+  const env: Record<string, string | undefined> = { CONFIG_FILE };
   const { calls, call } = script(
     [],
     [

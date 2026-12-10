@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { Store } from "../src/store.js";
 import { mcpCallIsDeclaredRead, mcpCallIsReadOnly } from "../src/mcp-calls.js";
 import {
@@ -13,6 +14,7 @@ import {
 import { loadManifests } from "../src/job-manifest.js";
 import { PendingJobs } from "../src/pending-jobs.js";
 import type { Runtime } from "../src/runtime.js";
+import { exampleConfigFile } from "./example-config.js";
 
 async function dir() {
   return mkdtemp(join(tmpdir(), "pi-harness-"));
@@ -33,6 +35,19 @@ test("sqlite busy_timeout waits for the other connection", async () => {
 });
 
 test("defaults reproduce the old read classification", () => {
+  // These were listed by name in config.default.yaml; the verb globs cover them.
+  for (const path of [
+    "tools.tinyfish.agent.runs.getRunById",
+    "tools.tinyfish.agent.runs.listRuns",
+    "tools.instabox.machines.readFiles",
+    "tools.instabox.machines.list",
+    "tools.tinyfish.fetch.root.fetchUrls",
+    "tools.tinyfish.search.root.search",
+  ])
+    assert.equal(
+      mcpCallIsDeclaredRead(path, undefined, { server: "executor" }),
+      true,
+    );
   assert.equal(mcpCallIsReadOnly("tools.instabox.machines.list"), true);
   assert.equal(mcpCallIsReadOnly("tools.tinyfish.fetch.root.fetchUrls"), true);
   assert.equal(mcpCallIsReadOnly("tools.github.repos.get_or_create"), false);
@@ -238,8 +253,11 @@ test("executor and a server with no tool list of its own let Executor decide app
   }
 });
 
-test("shipped jobs stay, and ASYNC_JOB_MANIFESTS replaces the same tool", () => {
-  const plain = loadManifests({});
+test("no job ships, the docs example loads from config.yaml, and ASYNC_JOB_MANIFESTS replaces the same tool", async () => {
+  const empty = await dir();
+  assert.deepEqual(loadManifests({ DATA_DIR: empty }), []);
+  const CONFIG_FILE = await exampleConfigFile();
+  const plain = loadManifests({ CONFIG_FILE });
   const tiny = plain.find(
     (item) => item.tool === "tools.tinyfish.agent.automation.runAsync",
   );
@@ -254,6 +272,7 @@ test("shipped jobs stay, and ASYNC_JOB_MANIFESTS replaces the same tool", () => 
     false,
   );
   const instabox = loadManifests({
+    CONFIG_FILE,
     INSTABOX_MACHINE_ID: "machine-123",
     INSTABOX_ACCOUNT_ID: "acc-test",
   }).find((item) => item.tool === "internal.instabox.codeTask");
@@ -266,6 +285,7 @@ test("shipped jobs stay, and ASYNC_JOB_MANIFESTS replaces the same tool", () => 
     },
   });
   const replaced = loadManifests({
+    CONFIG_FILE,
     ASYNC_JOB_MANIFESTS: JSON.stringify([
       {
         tool: "tools.tinyfish.agent.automation.runAsync",
@@ -748,4 +768,52 @@ test("A removed memory backend logs one warning and keeps the local memory", asy
     ]);
   }
   assert.equal(error.mock.callCount(), 0);
+});
+
+test("code fallbacks match config.default.yaml and wall_clock_ms must be at least 1", async (t) => {
+  const root = await dir();
+  try {
+    const shipped = parse(
+      await readFile(
+        new URL("../config.default.yaml", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      interactive_turn_budget_seconds: number;
+      web: { search: string[]; extract: string[] };
+      durable_tasks: { wall_clock_ms: number };
+    };
+    const log = t.mock.method(console, "error", () => {});
+    for (const wall of [0, -5]) {
+      const path = join(root, `invalid-${wall}.yaml`);
+      // Every value below is invalid, so each field falls back to the code default.
+      await writeFile(
+        path,
+        `interactive_turn_budget_seconds: -1\nweb:\n  search: [local]\n  extract: [brave]\ndurable_tasks: { wall_clock_ms: ${wall} }\n`,
+      );
+      const config = loadHarnessConfig({ CONFIG_FILE: path });
+      assert.equal(
+        config.interactiveTurnBudgetMs,
+        shipped.interactive_turn_budget_seconds * 1000,
+      );
+      assert.deepEqual(config.web, {
+        search: shipped.web.search,
+        extract: shipped.web.extract,
+      });
+      assert.equal(
+        config.durableTasks.wallClockMs,
+        shipped.durable_tasks.wall_clock_ms,
+      );
+    }
+    assert.equal(
+      log.mock.calls.filter(
+        ({ arguments: args }) =>
+          args[0] ===
+          "Pi-Agent: durable_tasks.wall_clock_ms is invalid. Using the default.",
+      ).length,
+      2,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

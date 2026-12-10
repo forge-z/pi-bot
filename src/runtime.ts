@@ -218,7 +218,7 @@ export const SYSTEM_REPLY_DELIVERY =
   "Your final text in this turn is delivered in this chat. If there is nothing useful to say, write nothing.";
 /** Fixed scheduling section. A pending id is not a promise to return later. */
 export const SCHEDULING =
-  'Use tasks_list and tasks_create only for schedules explicitly requested by the user, with full prompt, a five-field cron or ISO date with offset, and an explicit IANA timezone. Ask for missing details. Every schedule keeps the originating chat forever; never redirect or create another conversation. /crons manages schedules, /stop cancels only the current chat execution. Scheduled and system turns must not create more schedules, and must never call tasks_run_now: a run cannot start another run. Use tasks_run_now only when the user asks to run a saved schedule now; it keeps the same prompt, conversation and delivery and does not reschedule. Future external actions still require their own MCP approval. A pending external task is not a promise to return later. If the result is only an id and no async job is registered, either keep reading it in this turn for at most about 50 seconds (execute stops at 60) or, from a user turn, create one tasks_create check, kind once, in this chat, whose prompt calls notify with the outcome. If an async job is registered, that job delivers the result; do not schedule a second check. Never say you will come back, check later, or follow up unless one of those is already in place. tasks_create accepts an optional precheck argv (no shell) that runs before each scheduled turn and skips that turn when it prints {"run": false}.';
+  "Use tasks_list and tasks_create only for schedules explicitly requested by the user, with full prompt, a five-field cron or ISO date with offset, and an explicit IANA timezone. Ask for missing details. Every schedule keeps the originating chat forever; never redirect or create another conversation. /crons manages schedules, /stop cancels only the current chat execution. Scheduled and system turns must not create more schedules, and must never call tasks_run_now: a run cannot start another run. Use tasks_run_now only when the user asks to run a saved schedule now; it keeps the same prompt, conversation and delivery and does not reschedule. Future external actions still require their own MCP approval. A pending external task is not a promise to return later. If the result is only an id and no async job is registered, either keep reading it in this turn for at most about 50 seconds (execute stops at 60) or, from a user turn, create one tasks_create check, kind once, in this chat, whose prompt calls notify with the outcome. If an async job is registered, that job delivers the result; do not schedule a second check. Never say you will come back, check later, or follow up unless one of those is already in place.";
 /**
  * Fixed Executor hint for tools registered with their schemas. Shorter than the
  * policy section, and it does not allow the model to accept or resume a card.
@@ -253,16 +253,16 @@ function assistantPolicy(deferred: boolean, whatsapp: boolean) {
   const body = whatsapp ? POLICY_BODY : ASSISTANT_POLICY;
   return deferred ? `${body} ${POLICY_DEFERRED_NOTE}` : body;
 }
-/** User zone for this turn. `TZ` when it is a real IANA zone, otherwise São Paulo. */
+/** User zone for this turn. `TZ` when it is a real IANA zone, otherwise UTC. */
 export function assistantTimeZone(
   env: Record<string, string | undefined> = process.env,
 ) {
-  const candidate = env.TZ?.trim() || "America/Sao_Paulo";
+  const candidate = env.TZ?.trim() || "UTC";
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(0);
     return candidate;
   } catch {
-    return "America/Sao_Paulo";
+    return "UTC";
   }
 }
 /** An IANA zone Intl accepts. Fixed offsets are refused, as in task schedules. */
@@ -1351,17 +1351,9 @@ export class Runtime {
                   minLength: 1,
                   maxLength: 100,
                 }),
-                precheck: Type.Optional(
-                  Type.Array(Type.String(), {
-                    description:
-                      'Optional argv run without a shell before each scheduled turn, e.g. ["node","scripts/check.mjs"]. Printing {"run": false} skips that turn.',
-                  }),
-                ),
               }),
               replay: "safe",
               execute: async (args, api) => {
-                // Only an interactive user turn may store a precheck: this guard
-                // refuses scheduled and system turns before anything is written.
                 const origin = await app!.humanInputOrigin(api);
                 const task = await app!.tasks.create(
                   { ...args, conversationId: String(api.conversationId) },
@@ -3985,53 +3977,48 @@ export class Runtime {
           this.flushTelegramPending?.();
         }
         if (source === "job") this.pendingJobs.leaveJobTurn(conversationId);
+        if (source !== "web" && source !== "telegram" && source !== "whatsapp")
+          this.logQuietRun(conversationId, requestId, answer);
+        const failure =
+          source === "task" && settled.status !== "done"
+            ? settleFailureReason(settled)
+            : null;
+        if (source === "task") {
+          // A goal round speaks only through notify: no failure notice and
+          // no final text. /goal list shows the error; exhaustion blocks it.
+          const goalRound = !!this.tasks.goalRunTask(conversationId, requestId);
+          // A runner failure is the system's message, with the real category.
+          // The model's own text is never delivered from here.
+          if (failure && !goalRound)
+            queueTaskTelegram(
+              this.store,
+              conversationId,
+              requestId,
+              `The task did not finish (${settleFailureCategory(settled)}). See tasks_runs for the reason.`,
+              "task-failure",
+            );
+          else if (!failure) {
+            const delivery = this.store.get<{ delivery: string | null }>(
+              "SELECT delivery FROM task_runs WHERE requestId=?",
+              requestId,
+            )?.delivery;
+            if (delivery === "web" && !goalRound)
+              queueTaskTelegram(this.store, conversationId, requestId, answer);
+          }
+          // queueTaskTelegram commits on its own. The flush is network I/O, so
+          // it runs with no transaction open: a rollback must never undo a
+          // delivery Telegram already accepted, nor block another writer.
+          for (let pass = 0; pass < 2; pass += 1) {
+            const flushed = this.flushTelegramPending?.();
+            if (flushed) await flushed;
+          }
+        }
         this.store.db.exec("SAVEPOINT request_settlement");
         try {
-          if (
-            source !== "web" &&
-            source !== "telegram" &&
-            source !== "whatsapp"
-          )
-            this.logQuietRun(conversationId, requestId, answer);
           if (source === "task") {
-            const failure =
-              settled.status === "done" ? null : settleFailureReason(settled);
             const summary = failure
               ? `The task did not finish: ${failure}`
               : answer;
-            // A goal round speaks only through notify: no failure notice and
-            // no final text. /goal list shows the error; exhaustion blocks it.
-            const goalRound = !!this.tasks.goalRunTask(
-              conversationId,
-              requestId,
-            );
-            // A runner failure is the system's message, with the real category.
-            // The model's own text is never delivered from here.
-            if (failure && !goalRound)
-              queueTaskTelegram(
-                this.store,
-                conversationId,
-                requestId,
-                `The task did not finish (${settleFailureCategory(settled)}). See tasks_runs for the reason.`,
-                "task-failure",
-              );
-            else if (!failure) {
-              const delivery = this.store.get<{ delivery: string | null }>(
-                "SELECT delivery FROM task_runs WHERE requestId=?",
-                requestId,
-              )?.delivery;
-              if (delivery === "web" && !goalRound)
-                queueTaskTelegram(
-                  this.store,
-                  conversationId,
-                  requestId,
-                  answer,
-                );
-            }
-            for (let pass = 0; pass < 2; pass += 1) {
-              const flushed = this.flushTelegramPending?.();
-              if (flushed) await flushed;
-            }
             const delivery = this.store.get<{ delivery: string | null }>(
               "SELECT delivery FROM task_runs WHERE requestId=? AND COALESCE(conversationId,(SELECT conversationId FROM tasks WHERE id=task_runs.taskId))=?",
               requestId,
