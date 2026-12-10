@@ -10,9 +10,14 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type FauxResponseStep,
+} from "@earendil-works/pi-ai";
 import type { Registry } from "@earendil-works/pi-durable";
 import { bindChannelChat } from "../src/channel.js";
+import { McpGateway } from "../src/mcp.js";
 import { Runtime, assistantClock } from "../src/runtime.js";
 import { setupKey } from "../src/setup.js";
 import { Store, type Delivery, type RequestRow } from "../src/store.js";
@@ -539,6 +544,123 @@ test("turn failure warning includes HTTP status extracted from provider detail",
       warnings.some((line) => line.includes("(HTTP 400)")),
       `Expected (HTTP 400) in warnings: ${JSON.stringify(warnings)}`,
     );
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("withTextModelFallback does not invoke fallback after partial output and ends stream with the error", async () => {
+  const { models, faux } = model([]);
+  const backup = fauxProvider({ provider: "backup" });
+  backup.setResponses([fauxAssistantMessage("Fallback answer")]);
+  models.setProvider(backup.provider);
+
+  const primary = faux.getModel();
+  const baseStreamSimple = models.streamSimple.bind(models);
+  const partialMessage: AssistantMessage = {
+    role: "assistant",
+    provider: primary.provider,
+    model: primary.id,
+    api: primary.api,
+    content: [{ type: "text", text: "Half answer..." }],
+    timestamp: Date.now(),
+    stopReason: "error",
+    errorMessage: "upstream stream reset",
+    usage: {
+      input: 0,
+      output: 3,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 3,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+  const wrapped = new Proxy(models, {
+    get(target, prop, receiver) {
+      if (prop === "streamSimple") {
+        return (
+          candidate: Parameters<typeof baseStreamSimple>[0],
+          ctx: Parameters<typeof baseStreamSimple>[1],
+          opts: Parameters<typeof baseStreamSimple>[2],
+        ) => {
+          if (candidate.provider === primary.provider) {
+            const stream = createAssistantMessageEventStream();
+            queueMicrotask(() => {
+              stream.push({
+                type: "text_delta",
+                contentIndex: 0,
+                delta: "Half answer...",
+                partial: partialMessage,
+              });
+              stream.push({
+                type: "error",
+                reason: "error",
+                error: partialMessage,
+              });
+              stream.end(partialMessage);
+            });
+            return stream;
+          }
+          return baseStreamSimple(candidate, ctx, opts);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const routed = withTextModelFallback(wrapped, {
+    provider: backup.provider.id,
+    modelId: backup.getModel().id,
+  });
+  const events: string[] = [];
+  const stream = routed.streamSimple(primary, {
+    messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
+  });
+  for await (const event of stream) events.push(event.type);
+  const final = await stream.result();
+
+  assert.equal(
+    backup.state.callCount,
+    0,
+    "fallback must not run after partial",
+  );
+  assert.deepEqual(events, ["text_delta", "error"]);
+  assert.equal(final.stopReason, "error");
+  assert.equal(final.provider, primary.provider);
+});
+
+test("turnCallState includes longToolState progress from the running MCP server", async () => {
+  const dir = await temp();
+  const mcp = new McpGateway([
+    { name: "demo", url: "http://127.0.0.1:1/mcp", mode: "direct" },
+  ]);
+  mcp.catalog = async () => [];
+  mcp.lastProgressMessage = (server: string) =>
+    server === "demo" ? "uploading 42%" : undefined;
+  const app = await Runtime.open({ dir, gateway: mcp });
+  try {
+    const id = await app.create("Progress test");
+    app.store.run(
+      `INSERT INTO mcp_calls(id,conversationId,server,tool,args,state,result,binding,updatedAt)
+       VALUES ('c-prog',?,'demo','upload','{}','running',NULL,'b',?)`,
+      id,
+      Date.now(),
+    );
+    const internals = app as unknown as {
+      activeTurnStarts: Map<string, number>;
+      activeToolStarts: Map<string, number>;
+      turnCallState: (
+        conversationId: string,
+      ) => { startedAt?: number; progress?: string } | undefined;
+    };
+    const now = Date.now();
+    internals.activeTurnStarts.set(id, now - 60_000);
+    internals.activeToolStarts.set(id, now - 10_000);
+    const state = internals.turnCallState(id);
+    assert.equal(state?.startedAt, now - 60_000);
+    assert.equal(state?.progress, "uploading 42%");
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });

@@ -28,6 +28,8 @@ import { TaskError } from "./tasks.js";
 import { commandTelemetry } from "./telemetry-log.js";
 
 const MENU_CAP = 30;
+/** Same 15-minute validity window Telegram uses for interactive menus. */
+const MENU_TTL_MS = 15 * 60 * 1000;
 
 const HELP = [
   "/status — status, tokens and cost",
@@ -108,7 +110,7 @@ function saveMenu(app: Runtime, conversationId: string, menu: OpenMenu) {
   app.store.run(
     "INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     menuKey(conversationId),
-    JSON.stringify(menu),
+    JSON.stringify({ ...menu, expiresAt: Date.now() + MENU_TTL_MS }),
   );
 }
 
@@ -119,13 +121,18 @@ function readMenu(app: Runtime, conversationId: string): OpenMenu | undefined {
   );
   if (!row) return undefined;
   try {
-    const menu = JSON.parse(row.value) as OpenMenu;
+    const menu = JSON.parse(row.value) as OpenMenu & { expiresAt?: unknown };
     if (
       !menu ||
+      typeof menu.expiresAt !== "number" ||
+      !Number.isFinite(menu.expiresAt) ||
+      menu.expiresAt <= Date.now() ||
       !Array.isArray(menu.choices) ||
       menu.choices.some((choice) => typeof choice !== "string")
-    )
+    ) {
+      clearMenu(app, conversationId);
       return undefined;
+    }
     if (
       menu.kind === "provider" ||
       menu.kind === "thinking" ||
@@ -136,6 +143,7 @@ function readMenu(app: Runtime, conversationId: string): OpenMenu | undefined {
   } catch {
     /* A broken menu is dropped below. */
   }
+  clearMenu(app, conversationId);
   return undefined;
 }
 
@@ -213,6 +221,7 @@ export async function takeWhatsAppCommand(
     void app.stopSubagents(conversationId);
     return false;
   }
+  if (message.image || message.audio) return false;
   // Same as Telegram: /queue waits for its own turn while one is running.
   if (name === "queue") {
     if (!args) {
@@ -243,7 +252,6 @@ export async function takeWhatsAppCommand(
     message.text = args;
     return false;
   }
-  if (message.image || message.audio) return false;
   try {
     await runCommand(app, message, conversationId, name, args);
   } catch (error) {

@@ -823,7 +823,7 @@ export function mcpServerPolicy(config: HarnessConfig, server?: string) {
 function stamp(path: string) {
   try {
     const stat = statSync(path);
-    return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+    return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
   } catch {
     return "missing";
   }

@@ -15,6 +15,16 @@ import type { TextModelRef } from "./setup.js";
 
 const PRIMARY_TIMEOUT_MS = 120_000;
 
+function hasPartialOutput(message: AssistantMessage): boolean {
+  return message.content.some((part) =>
+    part.type === "text"
+      ? part.text.length > 0
+      : part.type === "thinking"
+        ? part.thinking.length > 0
+        : true,
+  );
+}
+
 function failure(
   model: Model<Api>,
   error: unknown,
@@ -85,13 +95,14 @@ export function withTextModelFallback(
           for await (const event of stream) {
             signal?.throwIfAborted();
             if (event.type === "done" || event.type === "error") continue;
-            if (primary && event.partial.content.length) primaryPartial = true;
-            // The durable progress ledger cannot replace already streamed partials.
-            if (primary || !primaryPartial) output.push(event);
+            if (primary && hasPartialOutput(event.partial))
+              primaryPartial = true;
+            output.push(event);
           }
           return stream.result();
         })();
         if (!signal) return await request;
+        request.catch(() => {});
         const cancelled = new Promise<never>((_, reject) => {
           abortListener = addAbortListener(signal, () => reject(signal.reason));
         });
@@ -104,57 +115,69 @@ export function withTextModelFallback(
     };
 
     void (async () => {
-      const deadline = new AbortController();
-      const timer = setTimeout(
-        () =>
-          deadline.abort(new Error("Primary text model request timed out.")),
-        timeoutMs,
-      );
-      const signal = callerSignal
-        ? AbortSignal.any([callerSignal, deadline.signal])
-        : deadline.signal;
-      let result: AssistantMessage;
       try {
-        result = await attempt(
-          model,
-          { ...options, signal, maxRetries: 0 },
-          true,
+        const deadline = new AbortController();
+        const timer = setTimeout(
+          () =>
+            deadline.abort(new Error("Primary text model request timed out.")),
+          timeoutMs,
         );
-      } finally {
-        clearTimeout(timer);
+        const signal = callerSignal
+          ? AbortSignal.any([callerSignal, deadline.signal])
+          : deadline.signal;
+        let result: AssistantMessage;
+        try {
+          result = await attempt(
+            model,
+            { ...options, signal, maxRetries: 0 },
+            true,
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+        if (
+          !primaryPartial &&
+          !callerSignal?.aborted &&
+          (deadline.signal.aborted ||
+            result.stopReason === "error" ||
+            result.stopReason === "aborted")
+        ) {
+          const crossProvider = model.provider !== fallback.provider;
+          const reasoning =
+            options?.reasoning &&
+            clampThinkingLevel(fallback, options.reasoning);
+          result = await attempt(
+            fallback,
+            {
+              ...options,
+              reasoning: reasoning === "off" ? undefined : reasoning,
+              ...(crossProvider
+                ? {
+                    apiKey: undefined,
+                    headers: undefined,
+                    env: undefined,
+                    transformHeaders: undefined,
+                  }
+                : {}),
+            },
+            false,
+          );
+        }
+        const reason = result.stopReason;
+        if (reason === "error" || reason === "aborted")
+          output.push({ type: "error", reason, error: result });
+        else if (reason !== "pending")
+          output.push({ type: "done", reason, message: result });
+        output.end(result);
+      } catch (error) {
+        const result = failure(model, error, Boolean(callerSignal?.aborted));
+        output.push({
+          type: "error",
+          reason: result.stopReason === "aborted" ? "aborted" : "error",
+          error: result,
+        });
+        output.end(result);
       }
-      if (
-        !callerSignal?.aborted &&
-        (deadline.signal.aborted ||
-          result.stopReason === "error" ||
-          result.stopReason === "aborted")
-      ) {
-        const crossProvider = model.provider !== fallback.provider;
-        const reasoning =
-          options?.reasoning && clampThinkingLevel(fallback, options.reasoning);
-        result = await attempt(
-          fallback,
-          {
-            ...options,
-            reasoning: reasoning === "off" ? undefined : reasoning,
-            ...(crossProvider
-              ? {
-                  apiKey: undefined,
-                  headers: undefined,
-                  env: undefined,
-                  transformHeaders: undefined,
-                }
-              : {}),
-          },
-          false,
-        );
-      }
-      const reason = result.stopReason;
-      if (reason === "error" || reason === "aborted")
-        output.push({ type: "error", reason, error: result });
-      else if (reason !== "pending")
-        output.push({ type: "done", reason, message: result });
-      output.end(result);
     })();
     return output;
   };

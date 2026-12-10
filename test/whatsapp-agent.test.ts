@@ -595,6 +595,8 @@ test("inbound media is handed over only when its digest matches", async () => {
     assert.equal(sticker?.unsupported, true);
     assert.match(sticker?.text ?? "", /larger than 500 KB/);
     assert.equal(video?.unsupported, true);
+    assert.match(video?.text ?? "", /images, voice messages, and stickers/i);
+    assert.doesNotMatch(video?.text ?? "", /PDF|Office|Anexo recebido/);
     assert.ok(
       !h.calls.some((call) => call.path === "/media/media2"),
       "an oversized sticker is not downloaded",

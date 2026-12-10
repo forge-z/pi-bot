@@ -3577,3 +3577,164 @@ test("observe.states extends the default state vocabulary instead of replacing i
   assert.equal(jobState(manifest, { status: "FAILED" }), "failed");
   assert.equal(jobState(manifest, { status: "ERROR" }), "failed");
 });
+
+test("backoffMs uses poll.intervalSeconds when attempts is zero instead of ladder[0]", async (t) => {
+  const f = await fixture([], [], {});
+  t.after(() => f.close());
+  const backoff = (
+    f.jobs as unknown as {
+      backoffMs: (
+        manifest: { poll?: { intervalSeconds?: number; backoff?: number[] } },
+        attempts: number,
+      ) => number;
+    }
+  ).backoffMs.bind(f.jobs);
+  const manifest = { poll: { intervalSeconds: 15, backoff: [60, 120, 300] } };
+  assert.equal(backoff(manifest, 0), 15_000);
+  assert.equal(backoff(manifest, 1), 60_000);
+  assert.equal(backoff(manifest, 2), 120_000);
+  assert.equal(backoff(manifest, 5), 300_000);
+});
+
+test("failing map is cleared after a successful poll so consecutive failures reset", async (t) => {
+  const f = await fixture([], [], {});
+  t.after(() => f.close());
+  f.jobs.capture(
+    SERVER,
+    "tools.tinyfish.agent.automation.runAsync",
+    "7",
+    "run-reset",
+    { code: 'await tools.tinyfish.agent.automation.runAsync({ goal: "ok" })' },
+  );
+  f.store.run(
+    "UPDATE pending_jobs SET account_id='acc-1', next_poll_at=0 WHERE run_id='run-reset'",
+  );
+  const failing = (f.jobs as unknown as { failing: Map<string, number> })
+    .failing;
+
+  // Fail once -> failing count becomes 1.
+  f.setObserved(new Error("temporary 503"));
+  await f.jobs.tick();
+  assert.equal(failing.size, 1);
+  assert.equal([...failing.values()][0], 1);
+
+  // Next poll succeeds -> failing map entry must be cleared.
+  f.setObserved({ run_id: "run-reset", status: "RUNNING" });
+  f.store.run(
+    "UPDATE pending_jobs SET next_poll_at=0 WHERE run_id='run-reset'",
+  );
+  await f.jobs.tick();
+  assert.equal(failing.size, 0, "successful poll must clear failing counter");
+});
+
+test("job notices do not duplicate the word job from label()", async (t) => {
+  const f = await fixture([], [], {});
+  t.after(() => f.close());
+  f.jobs.capture(
+    SERVER,
+    "tools.tinyfish.agent.automation.runAsync",
+    "7",
+    "run-exp",
+    { code: 'await tools.tinyfish.agent.automation.runAsync({ goal: "exp" })' },
+  );
+  f.store.run(
+    "UPDATE pending_jobs SET account_id='acc-1', next_poll_at=0 WHERE run_id='run-exp'",
+  );
+  f.setObserved({ run_id: "run-exp", status: "COMPLETED" });
+  await f.jobs.tick();
+  assert.equal(f.submissions.length, 1);
+  assert.doesNotMatch(f.submissions[0]!.text, /\bjob\s+job\b/i);
+  assert.match(f.submissions[0]!.text, /Job \d+ \(/);
+
+  f.jobs.capture(
+    SERVER,
+    "tools.tinyfish.agent.automation.runAsync",
+    "7",
+    "run-fail",
+    {
+      code: 'await tools.tinyfish.agent.automation.runAsync({ goal: "fail" })',
+    },
+  );
+  f.store.run(
+    "UPDATE pending_jobs SET account_id='acc-1', next_poll_at=0 WHERE run_id='run-fail'",
+  );
+  f.setObserved({ run_id: "run-fail", status: "FAILED", error: "boom" });
+  await f.jobs.tick();
+  assert.equal(f.submissions.length, 2);
+  assert.doesNotMatch(f.submissions[1]!.text, /\bjob\s+job\b/i);
+  assert.match(f.submissions[1]!.text, /O job \d+ \(/);
+});
+
+test("matchDelegatedTools escapes regex metacharacters and does not match short names in comments or strings", () => {
+  const path = "tools.tinyfish.agent.automation.runAsync";
+  for (const code of [
+    'const $call = "runAsync"; await tools.tinyfish.agent.automation[$call]({ goal: "dollar-key" })',
+    'const $tf = tools.tinyfish.agent.automation; await $tf.runAsync({ goal: "dollar-obj" })',
+    'const $fn = tools.tinyfish.agent.automation.runAsync; await $fn({ goal: "dollar-fn" })',
+  ]) {
+    assert.deepEqual(matchDelegatedTools({ code }, [path]), [path], code);
+  }
+  for (const code of [
+    "// do not call runAsync here\nawait tools.other.read()",
+    'await tools.other.log({ message: "runAsync finished" })',
+    "/* tools.tinyfish.agent.automation.runAsync */\nawait tools.other.read()",
+    "await tools.other.service.runAsync()",
+  ]) {
+    assert.deepEqual(matchDelegatedTools({ code }, [path]), [], code);
+  }
+});
+
+test("pending_jobs run_id lookups scope by tool and use the (tool, run_id) unique index", async (t) => {
+  const f = await fixture([], [], {});
+  t.after(() => f.close());
+  const place = (
+    f.jobs as unknown as {
+      placeRun: (input: {
+        server: string;
+        tool: string;
+        conversationId: string;
+        runId?: string | null;
+      }) => boolean;
+    }
+  ).placeRun.bind(f.jobs);
+  f.jobs.ensure();
+  assert.equal(
+    place({
+      server: SERVER,
+      tool: "tools.alpha.run",
+      conversationId: "7",
+      runId: "shared-42",
+    }),
+    true,
+  );
+  assert.equal(
+    place({
+      server: SERVER,
+      tool: "tools.beta.run",
+      conversationId: "7",
+      runId: "shared-42",
+    }),
+    true,
+  );
+  const rows = f.store
+    .all<{ tool: string; run_id: string }>(
+      "SELECT tool, run_id FROM pending_jobs WHERE run_id='shared-42' ORDER BY tool",
+    )
+    .map((row) => ({ ...row }));
+  assert.deepEqual(rows, [
+    { tool: "tools.alpha.run", run_id: "shared-42" },
+    { tool: "tools.beta.run", run_id: "shared-42" },
+  ]);
+  const plan = f.store
+    .all<{ detail: string }>(
+      "EXPLAIN QUERY PLAN SELECT id FROM pending_jobs WHERE tool=? AND run_id=?",
+      "tools.alpha.run",
+      "shared-42",
+    )
+    .map((row) => row.detail)
+    .join("\n");
+  assert.match(
+    plan,
+    /SEARCH pending_jobs USING COVERING INDEX pending_jobs_run/,
+  );
+});

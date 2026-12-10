@@ -195,6 +195,18 @@ export function normalizeToolPath(path: string): string {
   return `${value.slice(0, dot)}.${value.slice(dot + 1).replace(/\//g, ".")}`;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Strips JS // and /* *\/ comments while keeping string literals intact. */
+function stripJsComments(source: string): string {
+  return source.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (token) => (token.startsWith("//") || token.startsWith("/*") ? " " : token),
+  );
+}
+
 /**
  * Normalizes code and extracts known job manifest tools invoked inside `execute`.
  * Handles direct proxy access (tools.x.y.z(...)), bracket access (tools["x"]["y"]["z"]),
@@ -216,8 +228,8 @@ export function matchDelegatedTools(
   }
   if (!rawText) return [];
 
-  // Step 1: Unescape JSON slashes/quotes
-  let text = rawText.replace(/\\"/g, '"').replace(/\\'/g, "'");
+  // Step 1: Unescape JSON slashes/quotes and strip JS comments
+  let text = stripJsComments(rawText.replace(/\\"/g, '"').replace(/\\'/g, "'"));
 
   // Step 2: Normalize bracket string access: ["foo"]["bar"] or ['foo']['bar'] or [`foo`][`bar`]
   let prev = "";
@@ -235,8 +247,11 @@ export function matchDelegatedTools(
     stringVars.set(strMatch[1], strMatch[3]);
   }
   for (const [vName, vVal] of stringVars) {
-    const varBracketRegex = new RegExp(`\\[\\s*${vName}\\s*\\]`, "g");
-    text = text.replace(varBracketRegex, `.${vVal}`);
+    const varBracketRegex = new RegExp(
+      `\\[\\s*${escapeRegex(vName)}\\s*\\]`,
+      "g",
+    );
+    text = text.replace(varBracketRegex, () => `.${vVal}`);
   }
 
   // Step 4: Find object/subpath variable assignments: const tf = tools.tinyfish.agent.automation
@@ -248,8 +263,8 @@ export function matchDelegatedTools(
     objVars.set(objMatch[1], objMatch[2]);
   }
   for (const [vName, vTarget] of objVars) {
-    const objDotRegex = new RegExp(`\\b${vName}\\.`, "g");
-    text = text.replace(objDotRegex, `${vTarget}.`);
+    const objDotRegex = new RegExp(`(?<![\\w$])${escapeRegex(vName)}\\.`, "g");
+    text = text.replace(objDotRegex, () => `${vTarget}.`);
   }
 
   // Step 5: Find tool variable assignments via destructuring: const { runAsync } = tools.tinyfish.agent.automation
@@ -275,17 +290,12 @@ export function matchDelegatedTools(
   const matched: string[] = [];
   for (const tool of catalogPaths) {
     const normalized = normalizeToolPath(tool);
-    const short = normalized.slice(normalized.lastIndexOf(".") + 1);
     const withoutTools = normalized.startsWith("tools.")
       ? normalized.slice("tools.".length)
       : normalized;
 
-    // Direct path in text (normalized or raw)
-    if (text.includes(normalized) || rawText.includes(normalized)) {
-      matched.push(tool);
-      continue;
-    }
-    if (text.includes(withoutTools) || rawText.includes(withoutTools)) {
+    // Direct path in comment-stripped normalized text
+    if (text.includes(normalized) || text.includes(withoutTools)) {
       matched.push(tool);
       continue;
     }
@@ -295,7 +305,7 @@ export function matchDelegatedTools(
     for (const [fName, fTarget] of fnVars) {
       if (
         (fTarget === normalized || fTarget === withoutTools) &&
-        new RegExp(`\\b${fName}\\s*\\(`).test(text)
+        new RegExp(`(?<![\\w$])${escapeRegex(fName)}\\s*\\(`).test(text)
       ) {
         matched.push(tool);
         foundFnAlias = true;
@@ -304,28 +314,15 @@ export function matchDelegatedTools(
     }
     if (foundFnAlias) continue;
 
-    // Check if short name appears as property access on tools proxy:
-    const escapedShort = short.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (
-      new RegExp(`\\.${escapedShort}\\b`).test(text) &&
-      (text.includes("tools") || text.includes(withoutTools.split(".")[0]))
-    ) {
-      matched.push(tool);
-      continue;
-    }
-
-    // Fallback: raw regex on slash/escaped forms
-    const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Fallback: slash form (tools.a.b/c) on comment-stripped text
+    const lastDot = tool.lastIndexOf(".");
+    const escaped = escapeRegex(tool);
     const slash =
-      tool.slice(0, tool.lastIndexOf(".")) +
-      "/" +
-      tool.slice(tool.lastIndexOf(".") + 1);
-    const escapedSlash = slash.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (
-      new RegExp(escaped).test(rawText) ||
-      new RegExp(escapedSlash).test(rawText) ||
-      new RegExp(`\\b${escapedShort}\\b`).test(rawText)
-    ) {
+      lastDot >= 0
+        ? `${tool.slice(0, lastDot)}/${tool.slice(lastDot + 1)}`
+        : tool;
+    const escapedSlash = escapeRegex(slash);
+    if (new RegExp(escaped).test(text) || new RegExp(escapedSlash).test(text)) {
       matched.push(tool);
     }
   }
@@ -602,11 +599,13 @@ export class PendingJobs {
    * Gives this row the run id when no other row already owns it.
    * The loser is closed without a second delivery.
    */
-  private claimRun(rowId: number, runId: string): boolean {
+  private claimRun(rowId: number, tool: string, runId: string): boolean {
     const clean = this.runIdOrNull(runId);
     if (!clean) return false;
+    const normalizedTool = normalizeToolPath(tool);
     const owner = this.app.store.get<{ id: number }>(
-      "SELECT id FROM pending_jobs WHERE run_id=?",
+      "SELECT id FROM pending_jobs WHERE tool=? AND run_id=?",
+      normalizedTool,
       clean,
     );
     if (owner?.id === rowId) return true;
@@ -624,7 +623,8 @@ export class PendingJobs {
     try {
       changed =
         this.app.store.run(
-          "UPDATE pending_jobs SET run_id=? WHERE id=? AND run_id IS NULL",
+          "UPDATE pending_jobs SET tool=?, run_id=? WHERE id=? AND run_id IS NULL",
+          normalizedTool,
           clean,
           rowId,
         ).changes > 0;
@@ -633,7 +633,8 @@ export class PendingJobs {
     }
     if (changed) return true;
     const winner = this.app.store.get<{ id: number }>(
-      "SELECT id FROM pending_jobs WHERE run_id=?",
+      "SELECT id FROM pending_jobs WHERE tool=? AND run_id=?",
+      normalizedTool,
       clean,
     );
     if (winner?.id === rowId) return true;
@@ -668,7 +669,8 @@ export class PendingJobs {
     const origin = input.originSource ?? this.requester(input.conversationId);
     if (runId) {
       const existing = this.app.store.get<{ id: number }>(
-        "SELECT id FROM pending_jobs WHERE run_id=?",
+        "SELECT id FROM pending_jobs WHERE tool=? AND run_id=?",
+        tool,
         runId,
       );
       if (existing) {
@@ -690,7 +692,7 @@ export class PendingJobs {
          ORDER BY id DESC LIMIT 1`,
         input.conversationId,
       );
-      if (open && this.claimRun(open.id, runId)) {
+      if (open && this.claimRun(open.id, tool, runId)) {
         this.app.store.run(
           `UPDATE pending_jobs
            SET tool=?, account_id=COALESCE(NULLIF(account_id, ''), ?), goal=COALESCE(goal, ?),
@@ -721,7 +723,11 @@ export class PendingJobs {
       ).changes > 0;
     if (inserted) return true;
     return runId
-      ? !!this.app.store.get("SELECT 1 FROM pending_jobs WHERE run_id=?", runId)
+      ? !!this.app.store.get(
+          "SELECT 1 FROM pending_jobs WHERE tool=? AND run_id=?",
+          tool,
+          runId,
+        )
       : false;
   }
 
@@ -1320,9 +1326,9 @@ export class PendingJobs {
   private backoffMs(manifest: JobManifest, attempts: number) {
     const ladder = manifest.poll?.backoff ?? [];
     const seconds =
-      ladder[Math.min(Math.max(attempts - 1, 0), ladder.length - 1)] ??
-      manifest.poll?.intervalSeconds ??
-      DEFAULT_POLL_SECONDS;
+      attempts > 0 && ladder.length
+        ? ladder[Math.min(attempts - 1, ladder.length - 1)]
+        : (manifest.poll?.intervalSeconds ?? DEFAULT_POLL_SECONDS);
     return Math.max(5, Number(seconds) || DEFAULT_POLL_SECONDS) * 1000;
   }
 
@@ -1709,6 +1715,7 @@ export class PendingJobs {
                   reconcile.tool,
                   args,
                 );
+                this.failing.delete(key);
                 const window =
                   Date.now() - (reconcile.windowMinutes ?? 15) * 60_000;
                 const candidates = runsOf(
@@ -1717,7 +1724,8 @@ export class PendingJobs {
                 ).filter(
                   (run) =>
                     !this.app.store.get(
-                      "SELECT 1 FROM pending_jobs WHERE run_id=? AND id<>?",
+                      "SELECT 1 FROM pending_jobs WHERE tool=? AND run_id=? AND id<>?",
+                      row.tool,
                       run.run_id,
                       row.id,
                     ) &&
@@ -1749,7 +1757,7 @@ export class PendingJobs {
                 }
                 if (candidates.length === 1) {
                   const run = candidates[0]!;
-                  if (!this.claimRun(row.id, run.run_id)) continue;
+                  if (!this.claimRun(row.id, row.tool, run.run_id)) continue;
                   row.run_id = run.run_id;
                   this.noteState(row, entry.manifest, run);
                   if (await this.settle(row, [run])) deliveredCount++;
@@ -1801,6 +1809,7 @@ export class PendingJobs {
                 observe.tool,
                 args,
               );
+              this.failing.delete(key);
               const payload = programResult(executed);
               if (isNotFoundError(payload)) {
                 if (
@@ -1842,7 +1851,8 @@ export class PendingJobs {
                   : found.filter(
                       (run) =>
                         !this.app.store.get(
-                          "SELECT 1 FROM pending_jobs WHERE run_id=? AND id<>?",
+                          "SELECT 1 FROM pending_jobs WHERE tool=? AND run_id=? AND id<>?",
+                          row.tool,
                           run.run_id,
                           row.id,
                         ) &&
@@ -1870,7 +1880,10 @@ export class PendingJobs {
                 }
                 if (candidates.length === 1) {
                   const run = candidates[0]!;
-                  if (!row.run_id && !this.claimRun(row.id, run.run_id))
+                  if (
+                    !row.run_id &&
+                    !this.claimRun(row.id, row.tool, run.run_id)
+                  )
                     continue;
                   if (!row.run_id) row.run_id = run.run_id;
                   this.noteState(row, entry.manifest, run);
@@ -1994,7 +2007,8 @@ export class PendingJobs {
       : runs.filter(
           (candidate) =>
             !this.app.store.get(
-              "SELECT 1 FROM pending_jobs WHERE run_id=? AND id<>?",
+              "SELECT 1 FROM pending_jobs WHERE tool=? AND run_id=? AND id<>?",
+              row.tool,
               candidate.run_id,
               row.id,
             ) &&
@@ -2064,7 +2078,7 @@ export class PendingJobs {
     }
     // Claim the id so a second registration cannot deliver the same run.
     if (!row.run_id) {
-      if (!this.claimRun(row.id, run.run_id)) return false;
+      if (!this.claimRun(row.id, row.tool, run.run_id)) return false;
       row.run_id = run.run_id;
     }
     if (!isTerminal(run.state) && run.state !== "unknown") {
@@ -2161,7 +2175,8 @@ export class PendingJobs {
       const candidates = runsOf(programResult(executed), entry.manifest).filter(
         (candidate) =>
           !this.app.store.get(
-            "SELECT 1 FROM pending_jobs WHERE run_id=? AND id<>?",
+            "SELECT 1 FROM pending_jobs WHERE tool=? AND run_id=? AND id<>?",
+            row.tool,
             candidate.run_id,
             row.id,
           ) &&
@@ -2293,7 +2308,7 @@ export class PendingJobs {
 
   /** A notice must say which job it is about: id, tool and provider. */
   private label(row: PendingJob) {
-    return `job ${row.id} (${this.rowPath(row)})`;
+    return `${row.id} (${this.rowPath(row)})`;
   }
 
   /** Keeps the run's own result on the row, not a summary of the conversation. */

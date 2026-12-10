@@ -2069,6 +2069,7 @@ export class Tasks {
     reason = `The condition was not observed after ${
       task.goalMaxAttempts ?? GOAL_ATTEMPTS_MAX
     } checks: the check limit was reached.`,
+    fallbackRequestId?: string,
   ) {
     const store = this.runtime.store;
     store.savepoint("goal_block", () => {
@@ -2077,15 +2078,43 @@ export class Tasks {
         reason,
         task.id,
       ).changes;
-      const last = store.get<{ conversationId: string; requestId: string }>(
+      let target = store.get<{ conversationId: string; requestId: string }>(
         "SELECT conversationId,requestId FROM task_runs WHERE taskId=? ORDER BY rowid DESC LIMIT 1",
         task.id,
       );
-      if (changed && last)
+      if (changed && !target && fallbackRequestId) {
+        const now = this.clock();
+        store.run(
+          `INSERT OR IGNORE INTO task_runs(id,taskId,scheduledAt,requestId,scheduled,state,startedAt,finishedAt,status,error,conversationId,delivery,destinationChat,destinationUser,destinationBotId,destinationMessageThreadId,destinationReason,originSource,originConversationId,originRequestId)
+           VALUES (?,?,?,?,1,'done',?,?,'erro',?,?,?,?,?,?,?,?,?,?,?)`,
+          fallbackRequestId,
+          task.id,
+          task.goalEndAt ?? now,
+          fallbackRequestId,
+          now,
+          now,
+          reason,
+          task.conversationId,
+          task.delivery,
+          task.destinationChat,
+          task.destinationUser,
+          task.destinationBotId,
+          task.destinationMessageThreadId,
+          task.destinationReason,
+          task.originSource,
+          task.originConversationId,
+          task.originRequestId,
+        );
+        target = {
+          conversationId: task.conversationId,
+          requestId: fallbackRequestId,
+        };
+      }
+      if (changed && target)
         queueTaskTelegram(
           store,
-          last.conversationId,
-          last.requestId,
+          target.conversationId,
+          target.requestId,
           `Goal blocked: ${goalLabel({ prompt: task.prompt, pr: null })} — ${reason} No further checks will run. Use /goal list.`,
           "goal-blocked",
         );
@@ -2107,6 +2136,7 @@ export class Tasks {
         `The goal expired on ${formatGoalEnd(
           task.goalEndAt!,
         )} after ${task.goalAttempts} checks.`,
+        `goal-expired:${task.id}`,
       );
   }
 
