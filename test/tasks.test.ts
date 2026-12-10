@@ -115,6 +115,31 @@ async function settle(app: Runtime, conversationId: string) {
   assert.fail("Runtime monitor did not settle the input");
 }
 
+test("a tick refreshes runs once and recovers interrupted goal checks only on the first tick", async () => {
+  const f = await fixture();
+  try {
+    const counts = { refresh: 0, recover: 0 };
+    const all = f.store.all.bind(f.store);
+    f.store.all = ((sql: string, ...args: (string | number | null)[]) => {
+      if (
+        sql ===
+        "SELECT r.*,t.prompt FROM task_runs r JOIN tasks t ON t.id=r.taskId WHERE r.state='pending'"
+      )
+        counts.refresh++;
+      if (sql.includes("r.state IN ('pending','checking') AND t.kind='goal'"))
+        counts.recover++;
+      return all(sql, ...args);
+    }) as typeof f.store.all;
+    await f.tasks.tick();
+    assert.deepEqual(counts, { refresh: 1, recover: 1 });
+    await f.tasks.tick();
+    await f.tasks.tick();
+    assert.deepEqual(counts, { refresh: 3, recover: 1 });
+  } finally {
+    await f.close();
+  }
+});
+
 test("creation receipts deduplicate concurrent calls and survive restart even after a once date expires", async () => {
   const f = await fixture();
   let reopened: Tasks | undefined;

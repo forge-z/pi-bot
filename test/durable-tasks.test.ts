@@ -3175,6 +3175,8 @@ test("no user-facing durable task line names tool syntax", async (t) => {
 });
 
 const RETENTION = 30 * 24 * 60 * 60 * 1000;
+/** Pruning runs at most once per hour of the scheduler clock. */
+const HOUR = 60 * 60 * 1000;
 const AFTER_RETENTION = epoch + RETENTION + 1;
 
 /**
@@ -3299,6 +3301,7 @@ test("X6: pruning is idempotent: the second tick removes nothing and does not th
   const kept = await agedTask(app, dir, origin, "interrupted");
   setTime(AFTER_RETENTION);
   assert.equal((await app.durableTasks.tick())?.pruned, 1);
+  setTime(AFTER_RETENTION + HOUR);
   assert.deepEqual(await app.durableTasks.tick(), {
     pruned: 0,
     skipped: 0,
@@ -3354,6 +3357,7 @@ test("X7: an artifact path outside the artifacts root is never followed for dele
   ]);
   for (const task of escaping)
     assert.deepEqual(app.durableTasks.get(origin, task.id), task);
+  setTime(AFTER_RETENTION + HOUR);
   assert.equal((await app.durableTasks.tick())?.skipped, 5);
 });
 
@@ -3385,6 +3389,7 @@ test("X8: pruning does not disturb scheduling, and a failing prune leaves the ti
       if (sql.includes("'cancelled'")) throw new Error("prune broke");
       return all(sql, ...params);
     }) as typeof app.store.all;
+    setTime(AFTER_RETENTION + HOUR);
     try {
       assert.deepEqual(await app.durableTasks.tick(), {
         pruned: 0,
@@ -3404,6 +3409,20 @@ test("X8: pruning does not disturb scheduling, and a failing prune leaves the ti
   } finally {
     await app.close();
   }
+});
+
+test("X9: pruning runs at most once an hour", async (t) => {
+  const { app, dir, origin, setTime } = await formatFixture(t);
+  await agedTask(app, dir, origin, "done");
+  setTime(AFTER_RETENTION);
+  assert.equal((await app.durableTasks.tick())?.pruned, 1);
+  const later = await agedTask(app, dir, origin, "done");
+  setTime(AFTER_RETENTION + HOUR - 1);
+  assert.equal(await app.durableTasks.tick(), undefined, "within the hour");
+  assert.deepEqual(app.durableTasks.get(origin, later.id), later);
+  setTime(AFTER_RETENTION + HOUR);
+  assert.equal((await app.durableTasks.tick())?.pruned, 1);
+  assert.equal(app.durableTasks.get(origin, later.id), undefined);
 });
 
 test("W1: the turn budget saves a final summary as the next artifact version for review", async (t) => {

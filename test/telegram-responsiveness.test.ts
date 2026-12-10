@@ -329,3 +329,121 @@ test("a retryable update settles and replies after 8 attempts", async (t) => {
     await f.close();
   }
 });
+
+test("polling waits while only in-flight updates come back, reads the offset once and wakes when one settles", async (t) => {
+  const f = await fixture();
+  f.app.tasks.start = () => {};
+  f.app.store.run("INSERT INTO meta VALUES ('telegram:offset:123','1')");
+  const offsetReads: unknown[] = [];
+  const get = f.app.store.get.bind(f.app.store);
+  f.app.store.get = ((sql: string, ...args: (string | number | null)[]) => {
+    if (args[0] === "telegram:offset:123") offsetReads.push(args[0]);
+    return get(sql, ...args);
+  }) as typeof f.app.store.get;
+  const offsets: unknown[] = [];
+  const polling = new TelegramPolling(
+    f.app,
+    {
+      call: async (
+        method: string,
+        payload?: { offset?: number },
+        signal?: AbortSignal,
+      ) => {
+        if (method !== "getUpdates") return {};
+        offsets.push(payload?.offset);
+        // Telegram answers at once while update 1 is not acknowledged.
+        if ((payload?.offset ?? 0) <= 1)
+          return [
+            {
+              update_id: 1,
+              message: {
+                message_id: 10,
+                from: { id: 42, is_bot: false },
+                chat: { id: -100123, type: "supergroup" },
+                text: "oi",
+                date: 1,
+              },
+            },
+          ];
+        // Long poll: nothing new, the server holds the request.
+        return new Promise((_, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason)),
+        );
+      },
+    } as unknown as TelegramApi,
+    config,
+    { id: 123 },
+  );
+  let release: (() => void) | undefined;
+  const received = new Promise<void>((resolve) => {
+    polling.engine.receive = () =>
+      new Promise<undefined>((done) => {
+        release = () => done(undefined);
+        resolve();
+      });
+  });
+  const settle = async () => {
+    for (let n = 0; n < 10; n++)
+      await new Promise((resolve) => setImmediate(resolve));
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    polling.start();
+    await received;
+    await settle();
+    const before = offsets.length;
+    // One second with update 1 still running.
+    for (let step = 0; step < 10; step++) {
+      t.mock.timers.tick(100);
+      await settle();
+    }
+    assert.ok(
+      offsets.length - before <= 2,
+      `getUpdates calls in 1 s while busy: ${offsets.length - before}`,
+    );
+    assert.equal(offsetReads.length, 1, "the offset is read once per run");
+    // Settling update 1 polls again at once with the new offset, no timer.
+    release!();
+    await settle();
+    assert.equal(offsets.at(-1), 2);
+    assert.equal(
+      get<{ value: string }>(
+        "SELECT value FROM meta WHERE key=?",
+        "telegram:offset:123",
+      )?.value,
+      "2",
+    );
+    assert.equal(offsetReads.length, 1);
+  } finally {
+    release?.();
+    t.mock.timers.reset();
+    await polling.close();
+    await f.close();
+  }
+});
+
+test("isTurnBusy lists MCP calls once", async () => {
+  const f = await fixture();
+  try {
+    const convId = await f.app.telegramChats.ensure({
+      chat: "-100123",
+      user: "42",
+    });
+    let lists = 0;
+    (
+      f.app as unknown as {
+        mcpCalls: { list: () => []; close: () => Promise<void> };
+      }
+    ).mcpCalls = {
+      list: () => {
+        lists++;
+        return [];
+      },
+      close: async () => {},
+    };
+    assert.equal(f.app.isTurnBusy(convId), false);
+    assert.equal(lists, 1);
+  } finally {
+    await f.close();
+  }
+});

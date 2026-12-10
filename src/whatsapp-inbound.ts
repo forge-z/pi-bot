@@ -35,6 +35,9 @@ import {
 const creating = new Map<string, Promise<string>>();
 /** Seen ids older than this are dropped. Baileys does not redeliver them. */
 const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Stale seen ids are swept at most this often per store. */
+const SEEN_PRUNE_MS = 60_000;
+const seenPrunedAt = new WeakMap<Runtime["store"], number>();
 /** Same caps Telegram applies after download. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VOICE_BYTES = 10 * 1024 * 1024;
@@ -437,10 +440,15 @@ export async function acceptWhatsAppMessage(
 ) {
   if (message.channel !== "whatsapp") return;
   const seen = `whatsapp:seen:${message.messageId}`;
-  app.store.run(
-    "DELETE FROM meta WHERE key LIKE 'whatsapp:seen:%' AND CAST(value AS INTEGER) < ?",
-    Date.now() - SEEN_TTL_MS,
-  );
+  const now = Date.now();
+  if (now - (seenPrunedAt.get(app.store) ?? -Infinity) >= SEEN_PRUNE_MS) {
+    seenPrunedAt.set(app.store, now);
+    // GLOB, unlike LIKE, is a key range on the primary key index.
+    app.store.run(
+      "DELETE FROM meta WHERE key GLOB 'whatsapp:seen:*' AND CAST(value AS INTEGER) < ?",
+      now - SEEN_TTL_MS,
+    );
+  }
   const inserted = app.store.run(
     "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
     seen,

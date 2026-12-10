@@ -96,6 +96,9 @@ function updateLaneKey(update: TelegramUpdate): string {
   return thread ? `${chat}:${thread}` : chat;
 }
 
+/** Longest pause between polls that return only updates already in hand. */
+const BUSY_POLL_MS = 1000;
+
 export class TelegramPolling {
   private controller = new AbortController();
   private work?: Promise<void>;
@@ -110,6 +113,8 @@ export class TelegramPolling {
   private completedUpdates = new Set<number>();
   private unacknowledged = new Set<number>();
   private persistedOffset?: number;
+  /** Ends the current idle() pause early. */
+  private wake?: () => void;
   /** Transient failures stay unacked and retry with backoff. Keyed by update id. */
   private retries = new Map<
     number,
@@ -286,6 +291,24 @@ export class TelegramPolling {
       }
     }
   }
+  /**
+   * Up to BUSY_POLL_MS, cut short when an update settles: the next poll then
+   * carries the new offset and long-polls for new messages.
+   */
+  private idle(signal: AbortSignal) {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        this.wake = undefined;
+        resolve();
+      };
+      const timer = setTimeout(done, BUSY_POLL_MS);
+      signal.addEventListener("abort", done);
+      this.wake = done;
+    });
+  }
+
   private advanceOffset(key: string) {
     if (this.unacknowledged.size === 0) return;
     const sorted = Array.from(this.unacknowledged).sort((a, b) => a - b);
@@ -358,22 +381,20 @@ export class TelegramPolling {
         OR key GLOB 'telegram:update-identity:*'`,
     );
     this.app.tasks.start();
+    // Read once: from here on advanceOffset keeps it in memory and on disk.
+    const key = `telegram:offset:${this.bot.id}`;
+    const saved = this.app.store.get<{ value: string }>(
+      "SELECT value FROM meta WHERE key=?",
+      key,
+    );
+    if (saved) this.persistedOffset ??= Number(saved.value);
     let failures = 0;
     while (!signal.aborted) {
       try {
-        const key = `telegram:offset:${this.bot.id}`;
-        const saved = this.app.store.get<{ value: string }>(
-          "SELECT value FROM meta WHERE key=?",
-          key,
-        );
-        const currentSaved = saved ? Number(saved.value) : undefined;
-        if (this.persistedOffset === undefined && currentSaved !== undefined) {
-          this.persistedOffset = currentSaved;
-        }
         const updates = await this.api.call(
           "getUpdates",
           {
-            offset: this.persistedOffset ?? currentSaved,
+            offset: this.persistedOffset,
             timeout: 25,
             limit: 100,
             allowed_updates: ["message", "callback_query"],
@@ -467,6 +488,7 @@ export class TelegramPolling {
                 this.retries.delete(value.update_id);
                 this.completedUpdates.add(value.update_id);
                 this.advanceOffset(key);
+                this.wake?.();
               }
             });
           this.lanes.set(lane, task);
@@ -479,7 +501,12 @@ export class TelegramPolling {
             .catch(() => {});
         }
         failures = 0;
-        if (newUpdatesCount === 0) await delay(100, undefined, { signal });
+        // An empty answer already waited on Telegram's side. Updates that are
+        // all in flight or deferred come back at once until the offset moves.
+        if (newUpdatesCount === 0)
+          await (updates.length
+            ? this.idle(signal)
+            : delay(100, undefined, { signal }));
       } catch (error) {
         if (signal.aborted) return;
         if (

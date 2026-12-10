@@ -1285,11 +1285,17 @@ export function redactSecretPatterns(text: string) {
     );
 }
 
-/** Values stay in memory; error and Telegram output must not echo configured credentials. */
+/**
+ * Values stay in memory; error and Telegram output must not echo configured credentials.
+ * `changeToken` (Store.changeToken) lets the credential list be reused until
+ * the store changes; without one, or while it returns undefined, every call
+ * reads `credentials` again.
+ */
 export function secretRedactor(
   env: Env = process.env,
   mcp: McpConfig[] = [],
   credentials?: () => readonly string[],
+  changeToken?: () => string | undefined,
 ) {
   const names = new Set(
     Object.keys(env)
@@ -1327,7 +1333,10 @@ export function secretRedactor(
         .flatMap(redactionVariants),
     ),
   ].sort((a, b) => b.length - a.length);
-  return (text: string) => {
+  let cached: { token: string; all: string[] } | undefined;
+  const secrets = () => {
+    const token = changeToken?.();
+    if (token !== undefined && cached?.token === token) return cached.all;
     const live = credentials ? credentialSecretValues(credentials()) : [];
     const all = live.length
       ? [
@@ -1337,6 +1346,11 @@ export function secretRedactor(
           ]),
         ].sort((a, b) => b.length - a.length)
       : known;
+    cached = token === undefined ? undefined : { token, all };
+    return all;
+  };
+  return (text: string) => {
+    const all = secrets();
     return redactSecretPatterns(
       all.reduce((safe, value) => safe.split(value).join("[REDACTED]"), text),
     );

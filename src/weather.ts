@@ -207,22 +207,22 @@ function countryLanguage(code: string) {
   }
 }
 
+/**
+ * Languages whose country names are understood ("Brasil", "Frankreich",
+ * "Francia"). A short list: every ICU locale took about a second to build.
+ */
+const COUNTRY_NAME_LANGUAGES = ["en", "pt", "es", "fr", "de", "it"];
+
+/** Country name in one of COUNTRY_NAME_LANGUAGES → ISO code; ambiguous → none. */
 function localizedCountryCode(value: string) {
   if (!countryAliases) {
-    const alphabet = [..."abcdefghijklmnopqrstuvwxyz"];
-    const pairs = alphabet.flatMap((a) => alphabet.map((b) => a + b));
-    const codes = pairs
-      .map((pair) => pair.toUpperCase())
+    const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const codes = letters
+      .flatMap((a) => letters.map((b) => a + b))
       .filter((code) => countryCode(code) === code);
-    const locales = Intl.DisplayNames.supportedLocalesOf([
-      ...pairs,
-      ...pairs.flatMap((pair) => alphabet.map((letter) => pair + letter)),
-      "zh-Hant",
-      "sr-Latn",
-    ]);
     countryAliases = new Map();
-    for (const locale of locales) {
-      const regions = new Intl.DisplayNames(locale, {
+    for (const language of COUNTRY_NAME_LANGUAGES) {
+      const regions = new Intl.DisplayNames(language, {
         type: "region",
         fallback: "none",
       });
