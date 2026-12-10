@@ -11,7 +11,6 @@ import {
   type TelegramRoute,
 } from "./task-telegram.js";
 import { logFailure } from "./log.js";
-import { precheckColumn, runPrecheck } from "./task-precheck.js";
 import { MAX_TEXT, REQUEST_ID, truncateTaskSummary } from "./limits.js";
 import {
   GOAL_ATTEMPTS_MAX,
@@ -139,7 +138,7 @@ export interface Task extends TaskDestination {
   enabled: boolean;
   nextRun: number | null;
   lastError: string | null;
-  /** JSON argv run before a scheduled occurrence; null when there is no gate. */
+  /** Legacy JSON argv, kept only so old rows remain readable; it is never executed. */
   precheck: string | null;
 }
 interface TaskRun extends TaskDestination {
@@ -308,8 +307,7 @@ export class Tasks {
   private timer?: ReturnType<typeof setInterval>;
   private closing = false;
   private ticking?: Promise<void>;
-  /** Aborted on close() so a running precheck does not hold shutdown. */
-  private prechecks = new AbortController();
+  private ignoredPrechecks = new Set<string>();
   private memoryConsolidation?: {
     key: string;
     timezone: string;
@@ -385,7 +383,7 @@ export class Tasks {
       runtime.store.db.exec(
         "ALTER TABLE tasks ADD COLUMN delivery TEXT NOT NULL DEFAULT 'legacy'",
       );
-    // Additive, nullable: a row without a gate admits its turn as before.
+    // Additive, nullable legacy column: old rows stay readable, but the argv is never executed.
     if (
       !runtime.store
         .all<{ name: string }>("PRAGMA table_info(tasks)")
@@ -581,16 +579,10 @@ export class Tasks {
         throw new TaskError("Invalid task type");
       if (data.enabled !== undefined && typeof data.enabled !== "boolean")
         throw new TaskError("enabled must be a boolean");
-      let precheck: string | null = null;
-      if (data.precheck !== undefined) {
-        if (data.kind === "goal")
-          throw new TaskError("precheck is only for once and cron schedules");
-        try {
-          precheck = precheckColumn(data.precheck);
-        } catch (error) {
-          throw new TaskError((error as Error).message);
-        }
-      }
+      if (data.precheck !== undefined)
+        throw new TaskError(
+          "precheck is no longer supported; create the schedule without it",
+        );
       // The receipt and schedule commit together, before a replay-safe tool returns.
       // Resolve a receipt before checking the current time or quota: a once schedule
       // may already be in the past when its interrupted tool is resumed.
@@ -607,7 +599,6 @@ export class Tasks {
       // newly optional field.
       if (requestedDelivery !== undefined)
         signatureInput.delivery = requestedDelivery;
-      if (precheck !== null) signatureInput.precheck = precheck;
       if (origin) signatureInput.origin = origin;
       const signature = JSON.stringify(signatureInput);
       if (creationKey !== undefined) {
@@ -682,7 +673,7 @@ export class Tasks {
           origin?.source ?? null,
           origin?.conversationId ?? null,
           origin?.requestId ?? null,
-          precheck,
+          null,
         );
         if (creationKey !== undefined)
           this.runtime.store.run(
@@ -1192,14 +1183,13 @@ export class Tasks {
           if (this.claim(task.id, now, true)) goalRounds += 1;
           continue;
         }
-        if (!task.precheck) {
-          this.claim(task.id, now, true);
-          continue;
+        if (task.precheck && !this.ignoredPrechecks.has(task.id)) {
+          this.ignoredPrechecks.add(task.id);
+          console.warn(
+            `Task precheck is no longer supported and was ignored (taskId=${task.id})`,
+          );
         }
-        const skipped = await this.precheck(task);
-        if (this.closing) break;
-        // The gate may take seconds: reschedule from the time it returned.
-        this.claim(task.id, this.clock(), true, undefined, skipped);
+        this.claim(task.id, now, true);
       }
       await this.dispatch();
       await this.runtime.durableTasks?.tick();
@@ -1271,50 +1261,12 @@ export class Tasks {
       });
   }
 
-  /**
-   * Runs a scheduled task's gate. Returns the skip reason when it printed
-   * {"run": false}; undefined (run the turn) for anything else.
-   */
-  private async precheck(task: TaskRow): Promise<string | undefined> {
-    // A pending occurrence is returned by claim() as is; no gate to run.
-    if (
-      !task.precheck ||
-      this.runtime.store.get(
-        "SELECT 1 FROM task_runs WHERE taskId=? AND state='pending'",
-        task.id,
-      )
-    )
-      return undefined;
-    const outcome = await runPrecheck(
-      task.precheck,
-      this.runtime.options?.dir ?? process.cwd(),
-      this.prechecks.signal,
-    );
-    if (outcome.decision === "skip") {
-      console.info(
-        `Task precheck skipped the turn (taskId=${task.id}): ${outcome.reason.replace(/\s+/g, " ")}`,
-      );
-      return outcome.reason;
-    }
-    if (outcome.decision === "run")
-      console.info(`Task precheck allowed the turn (taskId=${task.id})`);
-    else
-      console.warn(
-        `Task precheck failed open, the turn runs (taskId=${task.id}): ${outcome.note}`,
-      );
-    return undefined;
-  }
-
-  /**
-   * Admits one occurrence. `skipped` (scheduled only) is a precheck reason:
-   * the occurrence is recorded and closed as silent, and no turn is submitted.
-   */
+  /** Admits one occurrence. */
   private claim(
     id: string,
     now: number,
     scheduled: boolean,
     manualRequestId?: string,
-    skipped?: string,
   ): TaskRun | undefined {
     const store = this.runtime.store;
     store.db.exec("BEGIN IMMEDIATE");
@@ -1424,21 +1376,6 @@ export class Tasks {
           manualRequestId,
           run.id,
         );
-      if (scheduled && skipped !== undefined) {
-        // Terminal before dispatch() can see it: no request, no model turn.
-        Object.assign(run, {
-          state: "done",
-          status: "silencioso",
-          summary: skipped,
-          finishedAt: this.clock(),
-        });
-        store.run(
-          "UPDATE task_runs SET state='done',status='silencioso',summary=?,finishedAt=? WHERE id=?",
-          run.summary,
-          run.finishedAt,
-          run.id,
-        );
-      }
       if (scheduled) {
         // After downtime execute ONE overdue occurrence; skip the backlog by advancing from now.
         // A goal reschedules like a cron and spends one attempt per scheduled round.
@@ -1455,7 +1392,6 @@ export class Tasks {
           task.kind === "goal" ? 1 : 0,
           id,
         );
-        if (skipped !== undefined) this.cleanupOnce(run.id);
       }
       store.db.exec("COMMIT");
       return run;
@@ -2539,7 +2475,6 @@ export class Tasks {
   }
   async close() {
     this.closing = true;
-    this.prechecks.abort();
     clearInterval(this.timer);
     this.timer = undefined;
     this.memoryConsolidation?.shutdown.abort();

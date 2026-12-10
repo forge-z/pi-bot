@@ -315,6 +315,7 @@ test("model edits and pauses an existing schedule via tasks_edit and tasks_set_e
 test("scheduled/system inputs cannot create schedules even after an earlier human message", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-source-"));
   const faux = fauxProvider();
+  let callbackError: unknown;
   faux.setResponses([
     fauxAssistantMessage("Human answered"),
     ...Array.from({ length: 2 }, (_, n) => [
@@ -328,11 +329,18 @@ test("scheduled/system inputs cannot create schedules even after an earlier huma
         { stopReason: "toolUse" },
       ),
       async (transcript: import("@earendil-works/pi-ai").TranscriptContext) => {
-        const result = transcript.messages
-          .filter((message) => message.role === "toolResult")
-          .at(-1);
-        assert.ok(result && result.role === "toolResult" && result.isError);
-        assert.match(JSON.stringify(result), /solicitação ativa do usuário/);
+        try {
+          const result = transcript.messages
+            .filter((message) => message.role === "toolResult")
+            .at(-1);
+          assert.ok(result && result.role === "toolResult" && result.isError);
+          assert.match(
+            JSON.stringify(result),
+            /Creating or changing a schedule requires an active user request in this topic\./,
+          );
+        } catch (error) {
+          callbackError = error;
+        }
         return fauxAssistantMessage(
           {
             type: "toolCall",
@@ -347,11 +355,18 @@ test("scheduled/system inputs cannot create schedules even after an earlier huma
         );
       },
       async (transcript: import("@earendil-works/pi-ai").TranscriptContext) => {
-        const result = transcript.messages
-          .filter((message) => message.role === "toolResult")
-          .at(-1);
-        assert.ok(result && result.role === "toolResult" && result.isError);
-        assert.match(JSON.stringify(result), /solicitação ativa do usuário/);
+        try {
+          const result = transcript.messages
+            .filter((message) => message.role === "toolResult")
+            .at(-1);
+          assert.ok(result && result.role === "toolResult" && result.isError);
+          assert.match(
+            JSON.stringify(result),
+            /Creating or changing a schedule requires an active user request in this topic\./,
+          );
+        } catch (error) {
+          callbackError = error;
+        }
         return fauxAssistantMessage("Não alterada");
       },
     ]).flat(),
@@ -371,6 +386,7 @@ test("scheduled/system inputs cannot create schedules even after an earlier huma
         source,
       );
       await (await app.conversation(id)).waitForIdle(context);
+      if (callbackError) throw callbackError;
       assert.equal(app.tasks.list().length, 0);
     }
   } finally {
@@ -382,6 +398,7 @@ test("scheduled/system inputs cannot create schedules even after an earlier huma
 test("invalid timezone and cron return tool errors without saving schedules", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-validation-"));
   const faux = fauxProvider();
+  let callbackError: unknown;
   faux.setResponses([
     fauxAssistantMessage(
       {
@@ -402,13 +419,20 @@ test("invalid timezone and cron return tool errors without saving schedules", as
       { stopReason: "toolUse" },
     ),
     async (transcript) => {
-      const results = transcript.messages.filter(
-        (message) => message.role === "toolResult",
-      );
-      assert.equal(results.length, 2);
-      assert.ok(results.every((message) => message.isError));
-      assert.match(JSON.stringify(results), /Fuso IANA inválido/);
-      assert.match(JSON.stringify(results), /Cron deve ter exatamente/);
+      try {
+        const results = transcript.messages.filter(
+          (message) => message.role === "toolResult",
+        );
+        assert.equal(results.length, 2);
+        assert.ok(results.every((message) => message.isError));
+        assert.match(JSON.stringify(results), /Invalid IANA timezone/);
+        assert.match(
+          JSON.stringify(results),
+          /Cron must have exactly 5 fields, with no H\/hash/,
+        );
+      } catch (error) {
+        callbackError = error;
+      }
       return fauxAssistantMessage("Não criada");
     },
   ]);
@@ -420,6 +444,7 @@ test("invalid timezone and cron return tool errors without saving schedules", as
     bindChat(app, id);
     await app.submit(id, "invalid", "Crie uma rotina", "telegram", "42");
     await (await app.conversation(id)).waitForIdle(context);
+    if (callbackError) throw callbackError;
     assert.equal(app.tasks.list().length, 0);
     assert.equal(app.store.all("SELECT * FROM task_creations").length, 0);
     assert.equal(faux.state.callCount, 3, "the full validation loop ran");
@@ -507,6 +532,7 @@ test("a run in progress refuses tasks_run_now: no recursion", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-task-recursion-"));
   const faux = fauxProvider();
   let taskId = "";
+  let callbackError: unknown;
   faux.setResponses([
     fauxAssistantMessage(
       {
@@ -518,33 +544,45 @@ test("a run in progress refuses tasks_run_now: no recursion", async () => {
       { stopReason: "toolUse" },
     ),
     async (transcript) => {
-      const result = transcript.messages
-        .filter((message) => message.role === "toolResult")
-        .at(-1);
-      assert.ok(result && result.role === "toolResult");
-      const first = result.content[0];
-      assert.ok(first && first.type === "text");
-      taskId = JSON.parse(first.text).id;
+      try {
+        const result = transcript.messages
+          .filter((message) => message.role === "toolResult")
+          .at(-1);
+        assert.ok(result && result.role === "toolResult");
+        const first = result.content[0];
+        assert.ok(first && first.type === "text");
+        taskId = JSON.parse(first.text).id;
+      } catch (error) {
+        callbackError = error;
+      }
       return fauxAssistantMessage("Agenda criada.");
     },
     // While a run is executing, the same conversation asks to fire another one.
-    fauxAssistantMessage(
-      {
-        type: "toolCall",
-        id: "recursive-run",
-        name: "tasks_run_now",
-        arguments: { taskId },
-      },
-      { stopReason: "toolUse" },
-    ),
+    async () =>
+      fauxAssistantMessage(
+        {
+          type: "toolCall",
+          id: "recursive-run",
+          name: "tasks_run_now",
+          arguments: { taskId },
+        },
+        { stopReason: "toolUse" },
+      ),
     async (transcript) => {
-      const result = transcript.messages
-        .filter((message) => message.role === "toolResult")
-        .at(-1);
-      assert.ok(result && result.role === "toolResult");
-      const first = result.content[0];
-      assert.ok(first && first.type === "text");
-      assert.match(first.text, /não pode disparar outra/);
+      try {
+        const result = transcript.messages
+          .filter((message) => message.role === "toolResult")
+          .at(-1);
+        assert.ok(result && result.role === "toolResult");
+        const first = result.content[0];
+        assert.ok(first && first.type === "text");
+        assert.match(
+          first.text,
+          /A scheduled run is in progress and cannot start another run\./,
+        );
+      } catch (error) {
+        callbackError = error;
+      }
       return fauxAssistantMessage(
         "Não posso disparar outro agendamento de dentro de uma execução.",
       );
@@ -564,6 +602,7 @@ test("a run in progress refuses tasks_run_now: no recursion", async () => {
       "42",
     );
     await (await app.conversation(id)).waitForIdle(context);
+    if (callbackError) throw callbackError;
     // A run of this conversation is in flight (same shape a scheduled occurrence has).
     app.store.run(
       "INSERT INTO task_runs(id,taskId,scheduledAt,requestId,scheduled,startedAt,conversationId,delivery) VALUES (?,?,?,?,?,?,?,?)",
@@ -578,6 +617,7 @@ test("a run in progress refuses tasks_run_now: no recursion", async () => {
     );
     await app.submit(id, "recursion-attempt", "Rode agora", "telegram", "42");
     await (await app.conversation(id)).waitForIdle(context);
+    if (callbackError) throw callbackError;
     // The refusal is the only run of that schedule: nothing was admitted.
     assert.equal(
       app.tasks.runs(taskId).filter((run) => run.trigger === "manual").length,
