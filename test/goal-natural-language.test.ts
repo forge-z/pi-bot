@@ -331,3 +331,27 @@ test("the goal bounds are 60 and 1440 minutes with at most 200 checks", () => {
   assert.equal(GOAL_INTERVAL_MAX, 1440);
   assert.equal(GOAL_ATTEMPTS_MAX, 200);
 });
+
+test("accented até and capitalized Until parse explicit end dates", () => {
+  const now = Date.UTC(2026, 10, 10, 12, 0, 0);
+  const accentedIso = parseGoalCommand(
+    "avise quando chover a cada 2 horas até 2026-12-05",
+    now,
+  );
+  assert.equal(accentedIso.action, "objective");
+  assert.equal(typeof accentedIso.endAt, "number");
+
+  const accentedDayMonth = parseGoalCommand(
+    "avise quando chover a cada 2 horas até 30/11",
+    now,
+  );
+  assert.equal(accentedDayMonth.action, "objective");
+  assert.equal(typeof accentedDayMonth.endAt, "number");
+
+  const capitalizedUntil = parseGoalCommand(
+    "notify when it rains every 2 hours Until 2026-12-05",
+    now,
+  );
+  assert.equal(capitalizedUntil.action, "objective");
+  assert.equal(typeof capitalizedUntil.endAt, "number");
+});

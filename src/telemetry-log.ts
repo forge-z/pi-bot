@@ -85,11 +85,15 @@ export function readTurnRecords(dir: string, sinceMs: number): TurnRecord[] {
   const first = new Date(Math.max(sinceMs, Math.min(today.getTime(), floor)));
   const days: Date[] = [];
   for (
-    let cursor = new Date(first);
+    const cursor = new Date(
+      first.getFullYear(),
+      first.getMonth(),
+      first.getDate(),
+    );
     cursor <= today && days.length < MAX_READ_DAYS;
-    cursor = new Date(cursor.getTime() + 86_400_000)
+    cursor.setDate(cursor.getDate() + 1)
   ) {
-    days.push(cursor);
+    days.push(new Date(cursor));
   }
   for (const day of days) {
     let text: string;

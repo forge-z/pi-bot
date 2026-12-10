@@ -202,13 +202,18 @@ export function formatRememberedApprovals(rules: RememberedApproval[]) {
   if (!rules.length)
     return "No remembered approvals. A read approval card offers “Always allow this”.";
   const lines = rules.map((rule) => {
-    const resource = rule.resource
-      ? ` · ${Object.entries(
-          JSON.parse(rule.resource) as Record<string, unknown>,
-        )
-          .map(([key, value]) => `${key}=${String(value)}`)
-          .join(", ")}`
-      : "";
+    let resource = "";
+    if (rule.resource) {
+      try {
+        const parsed = JSON.parse(rule.resource) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+          resource = ` · ${Object.entries(parsed as Record<string, unknown>)
+            .map(([key, value]) => `${key}=${String(value)}`)
+            .join(", ")}`;
+      } catch {
+        // Malformed stored JSON does not break /approvals.
+      }
+    }
     const date = new Date(rule.createdAt).toISOString().slice(0, 16);
     return `${rule.id}. ${rule.server}/${rule.tool}${resource} · ${date} UTC · ${rule.origin}`;
   });

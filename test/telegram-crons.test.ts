@@ -769,3 +769,41 @@ test("a draft reply with CRLF line endings is read line by line and saved withou
     await f.close();
   }
 });
+
+test("Run now falls back to sending a new message when editMessage fails", async () => {
+  const f = await fixture();
+  try {
+    await f.send("/crons");
+    await f.click(f.token(/Relatório no outro tópico/));
+    f.failEdits();
+    await f.click(f.token(/Run now/));
+    assert.match(
+      f.views.at(-1)!.text,
+      /Manual run of Relatório no outro tópico started/,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("a draft reply with a leading space before an ISO date is classified as once", async () => {
+  const f = await fixture();
+  try {
+    const draftId = await openDraft(f);
+    await f.send(
+      "  One-shot  \n  2099-01-01T12:00:00Z  \n  UTC  \nSend summary",
+      draftId,
+    );
+    const preview = f.views.at(-1)!;
+    assert.match(
+      preview.text,
+      /Title: One-shot\nSchedule: 2099-01-01T12:00:00Z\nTimezone: UTC/,
+    );
+    await f.click(f.token(/Confirm create/));
+    const saved = f.app.tasks.list().find((t) => t.title === "One-shot");
+    assert.ok(saved);
+    assert.equal(saved.kind, "once");
+  } finally {
+    await f.close();
+  }
+});

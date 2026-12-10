@@ -325,16 +325,6 @@ export async function handleAskCallback(
     await answer(NOTE_ANSWERED);
     return ignored;
   }
-  try {
-    await transport.editMessage?.(
-      chat,
-      message.message_id,
-      `${row.question}\n\nAnswer: ${choice}`,
-      { inline_keyboard: [] },
-    );
-  } catch {
-    /* the admission below is the answer; a failed edit does not repeat it */
-  }
   const text = answerText(row.question, choice);
   try {
     await app.admit(row.conversationId, `ask:${token}`, text, {
@@ -358,6 +348,16 @@ export async function handleAskCallback(
       });
     await answer(NOTE_STALE);
     return ignored;
+  }
+  try {
+    await transport.editMessage?.(
+      chat,
+      message.message_id,
+      `${row.question}\n\nAnswer: ${choice}`,
+      { inline_keyboard: [] },
+    );
+  } catch {
+    /* the admission above is the answer; a failed edit does not repeat it */
   }
   await answer(NOTE_RECORDED);
   return { conversationId: row.conversationId, control: true as const };

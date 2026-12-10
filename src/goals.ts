@@ -242,7 +242,7 @@ const MAX_RE = new RegExp(
 /** An explicit end time: an ISO date (2026-12-05), a day/month date (30/11)
  * or a `por N dias|horas` duration, each with an optional ate/until. */
 const END_DATE_RE =
-  /(?:\bate[eé]?\s+|\buntil\s+)\b([0-9]{4})-([0-9]{2})-([0-9]{2})\b|(?:\bate[eé]?\s+|\buntil\s+)\b([0-9]{1,2})\/([0-9]{1,2})\b/g;
+  /(?:\bat[eé]\s+|\buntil\s+)\b([0-9]{4})-([0-9]{2})-([0-9]{2})\b|(?:\bat[eé]\s+|\buntil\s+)\b([0-9]{1,2})\/([0-9]{1,2})\b/gi;
 const END_DURATION_RE = /\bpor\s+([0-9]{1,4})\s+(dias?|horas?)\b/gi;
 
 /** Zone offset of `at` (ms), from the zone's wall clock read back as UTC. */

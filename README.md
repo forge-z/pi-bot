@@ -59,7 +59,7 @@ Pi Bot loads [config.default.yaml](config.default.yaml) and overlays `$DATA_DIR/
 
 Rebuild after code changes (`docker compose up -d --build` or `npm run build`). Restart the gateway after configuration changes. Environment overrides take precedence over saved values. See [.env.example](.env.example).
 
-Setup also configures image and audio models, MCP, web tools, and memory. See [gateway and runtime setup](docs/coolify.md#gateway-and-runtime-setup) for model fallback, web search, weather, skills and memory, and [WhatsApp setup and troubleshooting](docs/coolify.md#whatsapp) for pairing and chat behavior.
+Setup also configures image and audio models, MCP, and web tools. See [gateway and runtime setup](docs/coolify.md#gateway-and-runtime-setup) for model fallback, web search, weather, skills and memory, and [WhatsApp setup and troubleshooting](docs/coolify.md#whatsapp) for pairing and chat behavior.
 
 See [model catalog and reasoning](docs/coolify.md#model-catalog-and-reasoning) for provider-specific settings, including Ollama.
 
@@ -80,26 +80,28 @@ Limitations: the agent can only talk to the WhatsApp account that created it (no
 
 Telegram registers its command menu automatically. On WhatsApp, type commands into the chat.
 
-| Command            | What it does                                                           |
-| ------------------ | ---------------------------------------------------------------------- |
-| `/model`           | Choose a model for this conversation.                                  |
-| `/thinking`        | Choose the model's reasoning effort.                                   |
-| `/crons`           | Manage schedules on Telegram or toggle existing schedules on WhatsApp. |
-| `/goal`            | Watch for a condition or PR merge on Telegram.                         |
-| `/new`             | Start a new conversation and retain the previous one.                  |
-| `/resume`          | Resume work parked after a crash or dismiss an uncertain MCP outcome.  |
-| `/stop`            | Cancel current work.                                                   |
-| `/queue <message>` | Hold a message for the next turn if the bot is busy.                   |
-| `/compact [focus]` | Compact conversation history, optionally with a focus.                 |
-| `/status`          | Show model, usage, MCP servers, current run, and version.              |
-| `/receipt [n]`     | Show a turn receipt, counting back from the latest.                    |
-| `/job`             | Show the latest async job's state, elapsed time, and PR or error.      |
-| `/approvals`       | List reads you have always allowed.                                    |
-| `/revoke <n>`      | Remove an always-allow rule.                                           |
-| `/memory`          | Show saved memory.                                                     |
-| `/forget <text>`   | Remove matching lines from the Markdown memory.                        |
-| `/help`            | Show chat help.                                                        |
-| `/start`           | Show chat help.                                                        |
+| Command                | What it does                                                           |
+| ---------------------- | ---------------------------------------------------------------------- |
+| `/model`               | Choose a model for this conversation.                                  |
+| `/thinking`            | Choose the model's reasoning effort.                                   |
+| `/crons`               | Manage schedules on Telegram or toggle existing schedules on WhatsApp. |
+| `/goal`                | Watch for a condition or PR merge on Telegram.                         |
+| `/new`                 | Start a new conversation and retain the previous one.                  |
+| `/resume`              | Resume work parked after a crash or dismiss an uncertain MCP outcome.  |
+| `/stop`                | Cancel current work.                                                   |
+| `/queue <message>`     | Hold a message for the next turn if the bot is busy.                   |
+| `/compact [focus]`     | Compact conversation history, optionally with a focus.                 |
+| `/status`              | Show model, usage, MCP servers, current run, and version.              |
+| `/receipt [n]`         | Show a turn receipt, counting back from the latest.                    |
+| `/telemetry [hours]`   | Show turn latency and token telemetry for the given hour window.       |
+| `/proactivity on\|off` | Pause or resume proactive announcements and scheduled alerts.          |
+| `/job`                 | Show the latest async job's state, elapsed time, and PR or error.      |
+| `/approvals`           | List reads you have always allowed.                                    |
+| `/revoke <n>`          | Remove an always-allow rule.                                           |
+| `/memory`              | Show saved memory.                                                     |
+| `/forget <text>`       | Remove matching lines from the Markdown memory.                        |
+| `/help`                | Show chat help.                                                        |
+| `/start`               | Show chat help.                                                        |
 
 See [chat commands and active turns](docs/durable-tasks.md#chat-commands-and-active-turns) and [persistent goals](docs/durable-tasks.md#persistent-goals) for behavior and examples.
 

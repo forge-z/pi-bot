@@ -59,7 +59,7 @@ O Pi Bot carrega [config.default.yaml](config.default.yaml) e aplica por cima as
 
 Refaça o build após alterar o código (`docker compose up -d --build` ou `npm run build`). Reinicie o gateway após mudar a configuração. As variáveis de ambiente têm prioridade sobre os valores salvos. Consulte [.env.example](.env.example).
 
-O menu de configuração também permite ajustar modelos de imagem e áudio, MCP, ferramentas web e memória. Consulte [a configuração do gateway e do ambiente de execução](docs/coolify.md#gateway-and-runtime-setup) para modelos alternativos, busca na web, previsão do tempo, instruções do operador e memória, e [a configuração e solução de problemas do WhatsApp](docs/coolify.md#whatsapp) para pareamento e comportamento das conversas.
+O menu de configuração também permite ajustar modelos de imagem e áudio, MCP e ferramentas web. Consulte [a configuração do gateway e do ambiente de execução](docs/coolify.md#gateway-and-runtime-setup) para modelos alternativos, busca na web, previsão do tempo, instruções do operador e memória, e [a configuração e solução de problemas do WhatsApp](docs/coolify.md#whatsapp) para pareamento e comportamento das conversas.
 
 Consulte [o catálogo de modelos e os níveis de raciocínio](docs/coolify.md#model-catalog-and-reasoning) para ver as opções de cada provedor, incluindo Ollama.
 
@@ -80,26 +80,28 @@ Limitações: o agente só conversa com a conta do WhatsApp que o criou (sem gru
 
 O Telegram registra automaticamente seu menu de comandos. No WhatsApp, digite os comandos na conversa.
 
-| Comando            | O que faz                                                                                    |
-| ------------------ | -------------------------------------------------------------------------------------------- |
-| `/model`           | Escolhe um modelo para esta conversa.                                                        |
-| `/thinking`        | Escolhe o nível de raciocínio do modelo.                                                     |
-| `/crons`           | Gerencia agendamentos no Telegram ou ativa e desativa agendamentos existentes no WhatsApp.   |
-| `/goal`            | Acompanha uma condição ou o merge de um PR no Telegram.                                      |
-| `/new`             | Inicia uma nova conversa e preserva a anterior.                                              |
-| `/resume`          | Retoma trabalho interrompido por uma falha ou limpa a pendência de um resultado MCP incerto. |
-| `/stop`            | Cancela o trabalho atual.                                                                    |
-| `/queue <message>` | Guarda uma mensagem para o próximo turno se o bot estiver ocupado.                           |
-| `/compact [focus]` | Compacta o histórico da conversa, com um foco opcional.                                      |
-| `/status`          | Mostra o modelo, o uso, os servidores MCP, a execução atual e a versão.                      |
-| `/receipt [n]`     | Mostra o recibo de um turno, contando a partir do mais recente.                              |
-| `/job`             | Mostra o estado, o tempo decorrido e o PR ou erro do último job assíncrono.                  |
-| `/approvals`       | Lista as leituras que você permitiu de forma permanente.                                     |
-| `/revoke <n>`      | Revoga uma permissão permanente.                                                             |
-| `/memory`          | Mostra a memória salva.                                                                      |
-| `/forget <text>`   | Remove as linhas correspondentes da memória em Markdown.                                     |
-| `/help`            | Mostra a ajuda na conversa.                                                                  |
-| `/start`           | Mostra a ajuda na conversa.                                                                  |
+| Comando                | O que faz                                                                                    |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| `/model`               | Escolhe um modelo para esta conversa.                                                        |
+| `/thinking`            | Escolhe o nível de raciocínio do modelo.                                                     |
+| `/crons`               | Gerencia agendamentos no Telegram ou ativa e desativa agendamentos existentes no WhatsApp.   |
+| `/goal`                | Acompanha uma condição ou o merge de um PR no Telegram.                                      |
+| `/new`                 | Inicia uma nova conversa e preserva a anterior.                                              |
+| `/resume`              | Retoma trabalho interrompido por uma falha ou limpa a pendência de um resultado MCP incerto. |
+| `/stop`                | Cancela o trabalho atual.                                                                    |
+| `/queue <message>`     | Guarda uma mensagem para o próximo turno se o bot estiver ocupado.                           |
+| `/compact [focus]`     | Compacta o histórico da conversa, com um foco opcional.                                      |
+| `/status`              | Mostra o modelo, o uso, os servidores MCP, a execução atual e a versão.                      |
+| `/receipt [n]`         | Mostra o recibo de um turno, contando a partir do mais recente.                              |
+| `/telemetry [hours]`   | Mostra a telemetria de latência e tokens dos turnos na janela de horas informada.            |
+| `/proactivity on\|off` | Pausa ou retoma avisos proativos e alertas agendados.                                        |
+| `/job`                 | Mostra o estado, o tempo decorrido e o PR ou erro do último job assíncrono.                  |
+| `/approvals`           | Lista as leituras que você permitiu de forma permanente.                                     |
+| `/revoke <n>`          | Revoga uma permissão permanente.                                                             |
+| `/memory`              | Mostra a memória salva.                                                                      |
+| `/forget <text>`       | Remove as linhas correspondentes da memória em Markdown.                                     |
+| `/help`                | Mostra a ajuda na conversa.                                                                  |
+| `/start`               | Mostra a ajuda na conversa.                                                                  |
 
 Consulte [comandos e turnos em andamento](docs/durable-tasks.md#chat-commands-and-active-turns) e [objetivos persistentes](docs/durable-tasks.md#persistent-goals) para ver o comportamento e exemplos.
 

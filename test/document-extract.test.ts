@@ -369,3 +369,27 @@ test("documentTurn mirrors the text document header, caption and budget notice",
   );
   assert.ok(turn.length <= 180, `${turn.length} > 180`);
 });
+
+test("xlsx cells with out-of-range column references fail cleanly without exhausting memory", async () => {
+  const crafted = zipFixture([
+    {
+      name: "xl/workbook.xml",
+      data: Buffer.from(
+        '<?xml version="1.0"?><workbook><sheets><sheet name="S1" sheetId="1"/></sheets></workbook>',
+        "utf8",
+      ),
+    },
+    {
+      name: "xl/worksheets/sheet1.xml",
+      data: Buffer.from(
+        '<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="ZZZZ1" t="inlineStr"><is><t>boom</t></is></c></row></sheetData></worksheet>',
+        "utf8",
+      ),
+    },
+  ]);
+  const started = performance.now();
+  const result = await extractDocument(crafted, { fileName: "crafted.xlsx" });
+  const elapsed = performance.now() - started;
+  assert.equal(result.ok, false);
+  assert.ok(elapsed < 4000, `Expected fast refusal, took ${elapsed}ms`);
+});

@@ -662,18 +662,25 @@ function cachedWhatsAppWebVersion(fetchVersion: FetchBaileysVersion) {
   return version;
 }
 
+function invalidateWhatsAppWebVersion(
+  fetchVersion: FetchBaileysVersion | undefined,
+) {
+  if (fetchVersion) waVersionCache.delete(fetchVersion);
+}
+
 async function openBaileysSocket(
   sessionDir: string,
   resend: (
     id: string | null | undefined,
   ) => Record<string, unknown> | undefined,
   fetchVersion?: FetchBaileysVersion,
+  onFetcher?: (fetcher: FetchBaileysVersion) => void,
 ): Promise<WaSocket> {
   const baileys = await import("@whiskeysockets/baileys");
   const { state, saveCreds } = await baileys.useMultiFileAuthState(sessionDir);
-  const version = await cachedWhatsAppWebVersion(
-    fetchVersion ?? baileys.fetchLatestBaileysVersion,
-  );
+  const fetcher = fetchVersion ?? baileys.fetchLatestBaileysVersion;
+  onFetcher?.(fetcher);
+  const version = await cachedWhatsAppWebVersion(fetcher);
   const logger = silentLogger();
   const sock = baileys.makeWASocket({
     auth: state,
@@ -859,6 +866,7 @@ export class WhatsAppGateway implements Channel {
   private reconnecting = false;
   private sawQrOrOpen = false;
   private warnedEarlyRefusal = false;
+  private versionFetcher?: FetchBaileysVersion;
   /** In-flight ingest per chat, so one upsert batch stays in arrival order. */
   private inboundTails = new Map<string, Promise<void>>();
   private codeRequested = false;
@@ -1102,6 +1110,9 @@ export class WhatsAppGateway implements Channel {
           this.options.sessionDir,
           (id) => this.retryMessage(id),
           this.options.fetchBaileysVersion,
+          (fetcher) => {
+            this.versionFetcher = fetcher;
+          },
         ))
     )();
     if (this.closed) {
@@ -1121,6 +1132,7 @@ export class WhatsAppGateway implements Channel {
       });
     });
     socket.ev.on("messages.upsert", (upsert) => {
+      if (this.socket !== socket || this.closed) return;
       if (upsert.type !== "notify" && upsert.type !== "append") return;
       for (const message of upsert.messages ?? [])
         this.enqueueInbound(message, upsert.type);
@@ -1175,6 +1187,7 @@ export class WhatsAppGateway implements Channel {
     const code = update.lastDisconnect?.error?.output?.statusCode;
     const earlyRefusal = code === 405 && !this.sawQrOrOpen;
     if (earlyRefusal && !this.warnedEarlyRefusal) {
+      invalidateWhatsAppWebVersion(this.versionFetcher);
       console.error(
         "WhatsApp: the server refused the connection before showing a QR (405). The WhatsApp Web version may be outdated; update the bot.",
       );

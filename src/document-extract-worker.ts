@@ -361,6 +361,9 @@ function columnIndex(reference: string | undefined) {
   return value - 1;
 }
 
+/** Excel's OOXML worksheet limit (A..XFD). Rejects crafted sparse-array bombs. */
+const MAX_XLSX_COLUMNS = 16_384;
+
 function sheetRows(xml: string, strings: string[]) {
   const rows: string[] = [];
   for (const row of xmlElements(xml, "row")) {
@@ -375,6 +378,8 @@ function sheetRows(xml: string, strings: string[]) {
       } else if (type === "inlineStr") value = textOfTag(cell.inner, "t");
       else value = textOfTag(cell.inner, "v");
       const column = columnIndex(attributeValue(cell.open, "r")) ?? nextColumn;
+      if (column >= MAX_XLSX_COLUMNS)
+        throw new Error("xlsx column index exceeds worksheet limit");
       while (fields.length < column) fields.push("");
       fields[column] = value;
       nextColumn = column + 1;

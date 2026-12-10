@@ -78,12 +78,13 @@ export function outboundMedia(part: unknown): OutboundMedia | undefined {
       // A resource without bytes and without a fetchable URL is only a reference.
       if (!blob && !url) return undefined;
       const mimeType = text(resource.mimeType) ?? "application/octet-stream";
+      const kind = mediaFor(mimeType);
       return {
-        kind: mediaFor(mimeType),
+        kind,
         mimeType,
         ...(url ? { url } : {}),
         ...(blob ? { data: blob } : {}),
-        filename: filenameOf({ kind: "document", url: uri }),
+        filename: filenameOf({ kind, url: uri }),
       };
     }
     default:

@@ -462,3 +462,18 @@ test("PROFILE.md is injected ahead of the unchanged memory note, and its absence
     ],
   );
 });
+
+test("MemoryFiles forward truncation does not split multi-byte UTF-8 characters", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-memory-utf8-"));
+  try {
+    const files = new MemoryFiles(dir);
+    await mkdir(join(dir, "memory"));
+    // 9 ASCII bytes + 2-byte UTF-8 'é' (0xC3 0xA9) = 11 bytes; reading 10 bytes cuts 'é' in half.
+    await writeFile(join(dir, "memory", "MEMORY.md"), "123456789é", "utf8");
+    const content = files.read("MEMORY.md", 10);
+    assert.equal(content, "123456789");
+    assert.equal(content.includes("\uFFFD"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

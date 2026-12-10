@@ -46,6 +46,14 @@ export async function describeImage(
 ): Promise<string> {
   const doFetch = options.fetch ?? fetch;
   const baseUrl = openAiCompatibleBaseUrl(config.baseUrl);
+  const timeout =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? AbortSignal.timeout(options.timeoutMs)
+      : undefined;
+  const signal =
+    options.signal && timeout
+      ? AbortSignal.any([options.signal, timeout])
+      : (options.signal ?? timeout);
   const response = await doFetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -68,7 +76,7 @@ export async function describeImage(
         },
       ],
     }),
-    ...(options.signal ? { signal: options.signal } : {}),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw new Error(`vision ${response.status}`);
   const body = (await response.json()) as {

@@ -43,17 +43,17 @@ asks Executor `search` for the namespace and uses the account only when there
 is exactly one. Zero accounts is `missing_account`; two or more is
 `ambiguous_account`. Neither guesses, and both tell the topic.
 
-| Field                                            | Meaning                                                                                 |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `tool`                                           | path that starts the job, as the Executor sees it                                       |
-| `dispatch.mode`                                  | `immediate` (id in the response), `deferred` (id arrives later), `opaque` (no id)       |
-| `dispatch.idPath`                                | dotted path to the id, e.g. `value.run_id`                                              |
-| `observe.mode`                                   | `poll` (one id) or `reconcile` (a search, needs `match`). There is no webhook ingress.  |
-| `observe.tool` / `observe.args`                  | how the job is read; `${id}`, `${goal}`, `${row}`, `${since}`, `${now}` are substituted |
-| `observe.statePath` / `resultPath` / `errorPath` | dotted paths inside the observed payload                                                |
-| `observe.states`                                 | extra vocabulary, e.g. `{ "failed": ["TIMED_OUT"] }`                                    |
-| `poll`                                           | seconds between reads and the backoff ladder                                            |
-| `graceMinutes`                                   | how long a job may be missing before the operator hears about it                        |
+| Field                                            | Meaning                                                                                                              |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `tool`                                           | path that starts the job, as the Executor sees it                                                                    |
+| `dispatch.mode`                                  | `immediate` (id in the response), `deferred` (id arrives later), `opaque` (no id)                                    |
+| `dispatch.idPath`                                | dotted path to the id, e.g. `value.run_id`                                                                           |
+| `observe.mode`                                   | `poll` (one id) or `reconcile` (a search, needs `match`). There is no webhook ingress.                               |
+| `observe.tool` / `observe.args`                  | how the job is read; `${id}`, `${job_id}`, `${accountId}`, `${goal}`, `${row}`, `${since}`, `${now}` are substituted |
+| `observe.statePath` / `resultPath` / `errorPath` | dotted paths inside the observed payload                                                                             |
+| `observe.states`                                 | extra vocabulary, e.g. `{ "failed": ["TIMED_OUT"] }`                                                                 |
+| `poll`                                           | seconds between reads and the backoff ladder                                                                         |
+| `graceMinutes`                                   | how long a job may be missing before the operator hears about it                                                     |
 
 Without `states`, the vocabulary below is assumed (case and separators ignored):
 
@@ -307,7 +307,7 @@ sandbox_code_task:
   allow:
     field: repo
     # patterns is empty in config.default.yaml. Set it here or via
-    # INSTABOX_REPO_ALLOWLIST. Example only, not a shipped default:
+    # SANDBOX_REPO_ALLOWLIST (or legacy INSTABOX_REPO_ALLOWLIST). Example only, not a shipped default:
     patterns: "example/*"
 ```
 
@@ -343,7 +343,7 @@ sandbox_code_task:
 
 - `INSTABOX_MACHINE_ID`: Optional. Without it, discovery selects a machine only when exactly one is running. Zero or multiple running machines produce an error with the list. There is no default name.
 - `INSTABOX_ACCOUNT_ID`: Optional. Without it, discovery uses the only matching account. Multiple accounts produce an error.
-- `INSTABOX_REPO_ALLOWLIST`: Overrides `sandbox_code_task.allow.patterns`. The default is empty: nothing is allowed until the operator sets the list in `$DATA_DIR/config.yaml` or this variable. Use comma-separated values. For example, `owner/*` matches that owner's repositories. The environment variable takes precedence over the file.
+- `SANDBOX_REPO_ALLOWLIST` (legacy fallback: `INSTABOX_REPO_ALLOWLIST`): Overrides `sandbox_code_task.allow.patterns`. The default is empty: nothing is allowed until the operator sets the list in `$DATA_DIR/config.yaml` or this variable. Use comma-separated values. For example, `owner/*` matches that owner's repositories. The environment variable takes precedence over the file.
 - `MCP_CALL_TIMEOUT_MS`: MCP tool call timeout (default `60000` ms).
 - `ASYNC_JOB_TIMEOUT_MIN`: Overrides `async_job.timeout_min` (default `25`).
 - `ASYNC_JOB_POLL_SECONDS`: Overrides `async_job.poll_seconds` (default `25`).
@@ -370,7 +370,7 @@ The tool result carries a short note in these two cases, so the instruction sits
 The long-running code task is `sandbox_code_task` (Instabox by default). It is off until the operator configures it. Nothing in the shipped config names a machine, an account, or a repository.
 
 - `INSTABOX_ACCOUNT_ID` and `INSTABOX_MACHINE_ID` are optional. When unset, discovery uses an account only when exactly one is linked, and a machine only when exactly one is running. Zero or several is an error that lists them. There is no default machine name.
-- `INSTABOX_REPO_ALLOWLIST` (or `sandbox_code_task.allow.patterns` in `$DATA_DIR/config.yaml`) is the repository allowlist. It is empty by default, so no repository is allowed until you set it. `owner/*` matches that owner. A set environment variable wins over the file.
+- `SANDBOX_REPO_ALLOWLIST` (legacy fallback: `INSTABOX_REPO_ALLOWLIST`, or `sandbox_code_task.allow.patterns` in `$DATA_DIR/config.yaml`) is the repository allowlist. It is empty by default, so no repository is allowed until you set it. `owner/*` matches that owner. A set environment variable wins over the file.
 
 The shared Instabox runner has write credentials. It only accepts `writes=true`, and the bot waits for approval before dispatching the job. Read-only jobs are rejected; run them in a separate environment without access to write credentials. Update the bot and both machine scripts before re-enabling Instabox.
 
@@ -378,4 +378,4 @@ The shared Instabox runner has write credentials. It only accepts `writes=true`,
 
 ## Interactive turn budget
 
-An interactive turn (a message the user typed) has a wall clock budget: `interactive_turn_budget_seconds` in `config.yaml`, default 180, read at startup. When it runs out, the model is told once to hand the remaining work to the configured long-task job and end the turn, and every tool call other than the job dispatch is refused as a tool result the model can read. Scheduled runs (cron, once and goals) and async job delivery are exempt, and the 60-second MCP call deadline is unchanged.
+An interactive turn (a message the user typed) has a wall clock budget: `interactive_turn_budget_seconds` in `config.yaml`, default 600, read at startup. When it runs out, the model is told once to hand the remaining work to the configured long-task job and end the turn, and every tool call other than the job dispatch is refused as a tool result the model can read. Scheduled runs (cron, once and goals) and async job delivery are exempt, and the 60-second MCP call deadline is unchanged.

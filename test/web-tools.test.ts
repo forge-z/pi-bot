@@ -1076,3 +1076,36 @@ test("both native web reads execute from a scheduled run without approval", asyn
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("createWebTools tolerates undefined key entries and groups multi-domain site queries", async () => {
+  let seenUrl = "";
+  const tools = createWebTools(
+    { search: ["brave"], extract: [] },
+    { brave: apiKey, exa: undefined },
+    {
+      fetch: async (input) => {
+        seenUrl = String(input);
+        return Response.json({
+          web: {
+            results: [
+              {
+                title: "Result",
+                url: "https://a.example/page",
+                description: `leaked ${apiKey}`,
+              },
+            ],
+          },
+        });
+      },
+    },
+  );
+  const result = await execute(tools, "web_search", {
+    query: "climate",
+    domains: ["a.example", "b.example"],
+  });
+  assert.equal(result.isError, false);
+  assert.ok(!result.text.includes(apiKey));
+  assert.match(result.text, /\[redacted\]/);
+  const q = new URL(seenUrl).searchParams.get("q");
+  assert.equal(q, "climate (site:a.example OR site:b.example)");
+});

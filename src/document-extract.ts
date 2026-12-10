@@ -206,9 +206,7 @@ function extractInWorker(
       finish(result);
     });
     worker.once("error", () => finish(failedExtraction()));
-    worker.once("exit", (code) => {
-      if (code !== 0) finish(failedExtraction());
-    });
+    worker.once("exit", () => finish(failedExtraction()));
   });
 }
 

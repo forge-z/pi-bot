@@ -15,7 +15,7 @@ import {
   normalizeToolPath,
   PendingJobs,
 } from "../src/pending-jobs.js";
-import { buildReadInput } from "../src/job-manifest.js";
+import { buildReadInput, jobState } from "../src/job-manifest.js";
 import {
   PROACTIVE_SILENCE,
   proactivityMuted,
@@ -3553,4 +3553,20 @@ test("/proactivity off closes a finished job as silent without a turn; on lets a
     f.submissions.map((row) => row.text),
     ["Job 9 is RUNNING"],
   );
+});
+
+test("observe.states extends the default state vocabulary instead of replacing it", () => {
+  const manifest = {
+    tool: "custom.job",
+    dispatch: { mode: "immediate" as const },
+    observe: {
+      mode: "poll" as const,
+      tool: "custom.status",
+      statePath: "status",
+      states: { failed: ["CUSTOM_CRASH"] },
+    },
+  };
+  assert.equal(jobState(manifest, { status: "CUSTOM_CRASH" }), "failed");
+  assert.equal(jobState(manifest, { status: "FAILED" }), "failed");
+  assert.equal(jobState(manifest, { status: "ERROR" }), "failed");
 });

@@ -202,10 +202,27 @@ export class MemoryFiles {
         length += count;
       }
       let start = 0;
+      let end = length;
       if (truncated) {
-        while (start < length && (data[start] & 0xc0) === 0x80) start++;
+        while (start < end && (data[start] & 0xc0) === 0x80) start++;
+      } else if (!fromEnd && stat.size > budget && end > 0) {
+        // Trim any trailing incomplete multi-byte UTF-8 sequence split at `budget`.
+        let lead = end - 1;
+        while (lead > 0 && (data[lead] & 0xc0) === 0x80) lead--;
+        const first = data[lead]!;
+        const needed =
+          first < 0x80
+            ? 1
+            : (first & 0xe0) === 0xc0
+              ? 2
+              : (first & 0xf0) === 0xe0
+                ? 3
+                : (first & 0xf8) === 0xf0
+                  ? 4
+                  : 1;
+        if (lead + needed > end) end = lead;
       }
-      return { bytes: data.subarray(start, length), truncated };
+      return { bytes: data.subarray(start, end), truncated };
     } finally {
       closeSync(fd);
     }

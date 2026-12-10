@@ -27,6 +27,7 @@ import {
   readVolumeSetupFacts,
 } from "../dist/src/diagnose-volume.js";
 import { readAppInfo } from "../dist/src/app-info.js";
+import { loadHarnessConfig } from "../dist/src/harness-config.js";
 import {
   checkWebConfigWriteAccess,
   describeWebSetup,
@@ -128,14 +129,26 @@ console.log(
   `SOURCE_COMMIT=${envStatus("SOURCE_COMMIT")} (runtime; the deployment panel can set it)`,
 );
 
-const phoneGateway = readPhoneGateway(volumeDir());
-if (phoneGateway === "whatsapp") {
+const storedGateway = readPhoneGateway(volumeDir());
+let whatsappAgentConfigEnabled = false;
+try {
+  whatsappAgentConfigEnabled = loadHarnessConfig({
+    ...process.env,
+    DATA_DIR: volumeDir(),
+  }).whatsappAgent.enabled;
+} catch {
+  /* Config access errors are reported separately below. */
+}
+const activeGateway = whatsappAgentConfigEnabled
+  ? "whatsapp_agent"
+  : storedGateway;
+if (activeGateway === "whatsapp") {
   section("WhatsApp");
   for (const line of describeWhatsAppVolume(volumeDir())) console.log(line);
-} else if (phoneGateway === "whatsapp_agent") {
+} else if (activeGateway === "whatsapp_agent") {
   section("WhatsApp via API (Agent Platform)");
   console.log(
-    "Telegram is off: npm run setup saved the WhatsApp Agent Platform as the gateway. See docs/whatsapp-agent.md.",
+    "Telegram is off: WhatsApp Agent Platform is the active gateway. See docs/whatsapp-agent.md.",
   );
 } else {
   section("Telegram and MCP configuration (local validation)");
@@ -271,7 +284,7 @@ if (!existsSync(healthPath)) {
   }
 }
 
-if (phoneGateway !== "whatsapp") {
+if (activeGateway === "telegram") {
   section("Telegram API (token available; secrets omitted)");
   try {
     const { token } = loadConfig();

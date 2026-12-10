@@ -294,7 +294,7 @@ export class TurnReceipts {
 function cost(summary: ReceiptSummary) {
   return summary.usd === null
     ? "cost unavailable"
-    : `${dollars.format(summary.usd)}`;
+    : `$${dollars.format(summary.usd)}`;
 }
 
 export function receiptFooter(summary: ReceiptSummary) {

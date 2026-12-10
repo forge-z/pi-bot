@@ -1298,7 +1298,14 @@ export function secretRedactor(
       )
       .map((name) => name.replace(/_FILE$/, "")),
   );
-  const values = [...names].map((name) => secret(env, name));
+  const values: (string | undefined)[] = [];
+  for (const name of names) {
+    try {
+      values.push(secret(env, name));
+    } catch {
+      /* Unreadable *_FILE secret: nothing to redact. */
+    }
+  }
   // Account secrets may use any env name; an unreadable file is just not configured.
   for (const name of accountCredentialEnvNames(env.MODEL_ACCOUNTS)) {
     if (names.has(name)) continue;

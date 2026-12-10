@@ -1,13 +1,13 @@
 # Pi-Agent verification
 
-Validation on 2026-10-22, in an isolated worktree and temporary test volumes. No deployment, real Telegram request, email, paid model/tool call, webhook change or production data was involved.
+Validation updated on 2026-12-10 (original container smoke on 2026-10-22), in an isolated worktree and temporary test volumes. No deployment, real Telegram request, email, paid model/tool call, webhook change or production data was involved.
 
 ## Automated checks
 
 - `npm ci` with the committed lockfile; Pi durable/AI/chord are pinned to 1.9.0 (aligned with [packages/durable](https://github.com/earendil-works/pi/tree/v1.9.0/packages/durable) on Pi `v1.9.0`).
 - Internal `defineTool` handlers return model text via `output`, not `content`, per pi-durable 1.2+.
 - `npm run check`, `npm run lint`, `npm run build`, `npm run format:check` and `git diff --check` pass.
-- `npm test`: **395 passed, 0 failed**, with concurrency limited to 2.
+- `npm test`: **1422 passed, 0 failed**, with `--test-concurrency=4`.
 - The clean flow, protocol, lifecycle and compaction suites, plus `test/telegram-approval-review.test.ts`, are included in that full run.
 - `docker compose config --quiet` passes without runtime credentials or exposed ports.
 
@@ -19,7 +19,7 @@ The retained tests exercise durable admission, recovery, task occurrences, conve
 - Telegram model/provider/effort menus and cron create/edit/pause/delete confirmation. Cron creation is idempotent; destination snapshots survive restart and selection changes. Refused, removed or revoked destinations never fall back to another chat/topic. Incomplete or copied creation confirmations are refused.
 - Executor `requestId`/`response` wire contract through an actual local MCP SDK HTTP server; no source-program replay. Native elicitation waits on the real request, validates the schema and settles once.
 - Approval/denial, expiration, wrong user/topic/message, replay, concurrent opposite clicks, a second pause, restart before decision, crash after the durable decision claim, direct-resume bypass prevention and `/stop` isolation. All card parts and the original message receipt are required. Sensitive/oversized inputs cannot be approved. Private BROWSER tickets are removed before returning a result to the model.
-- Busy/unavailable/capacity/failed/legacy malformed Executor outcomes fail closed. Uncertain outcomes remain blocked until explicit owner verification through `/status`, which records a declaration and never repeats the action.
+- Busy/unavailable/capacity/failed/legacy malformed Executor outcomes fail closed. Uncertain outcomes remain blocked until explicit owner verification through `/resume`, which records a declaration and never repeats the action.
 - Custom environment key names, MCP token files and escaped credential values are redacted. Startup/polling failures and shutdown during setup are exercised without a bot connection.
 - Real automatic compaction in the installed harness, driven by a faux provider and sufficient history. The summary uses the active conversation model and effort, original durable entries remain and another topic stays isolated. Production does not override upstream compaction thresholds.
 

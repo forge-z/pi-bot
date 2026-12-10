@@ -15,11 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/goal` accepts natural-language requests as a deterministic fallback (no LLM at runtime), e.g. `acompanhe https://github.com/forge-z/pi-bot/pulls a cada 1 hora ate a PR #66 ser publicada.` — one PR, one interval, optional check cap; conflicting PR numbers or repositories are refused. The structured `/goal pr owner/repo#N <min> <max>` form is unchanged.
 - `/goal check <number>` reads one goal right now and answers in one line, without counting an attempt or changing its schedule.
 - An interrupted durable task can be retried from the chat: `reject` (`refaça: <motivo>`) now also accepts an `interrupted` task and queues it again with the reason recorded. The next run is the next attempt and writes the next artifact version; earlier files stay. `done` and `cancelled` are still refused with the same message.
-- `durable_task create` accepts an optional `maxTurns`, from 1 up to the configured `durable_tasks.max_turns`, which stays the ceiling. A task keeps it across retries and rejections; without it, the configured value applies as before.
+- `durable_task create` accepts an optional `maxTurns`, from 1 up to the per-task ceiling of 50. A task keeps it across retries and rejections; without it, the configured `durable_tasks.max_turns` default applies as before.
 
 ### Security
 
-- Updated vulnerable transitive dependencies (`zod`, `body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `minimatch`); `npm audit` now reports none.
+- Updated vulnerable transitive dependencies (`zod`, `body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `minimatch`, `cross-spawn` 7.1.2, `ws` 8.23.2). Remaining `npm audit` findings are 4 moderate advisories in the `node-html-markdown` → `node-html-parser` → `css-select` → `css-what` chain, which currently have no non-breaking fix.
 - Instabox code tasks reject `.` and `..` repository segments and branch names that could be read as git options or refspecs, both in the bot and in `run-job.sh`.
 - `sandbox_code_task` write access is now scoped. `writes=true` alone grants push only; a pull request or a comment must be requested with `allow: { pr: true }` or `allow: { comment: true }`. The approval card lists the granted operations (`permite somente: …`), the job prompt ends with the same list and forbids the rest, and an incoherent grant (`push: false`, an unknown scope, `allow` without `writes=true`) is refused. `run-job.sh` opens a pull request only when `allow.pr` is true; reinstall it on the machine for that to take effect. The agent's own `git`/`gh` calls are still governed only by the prompt.
 
