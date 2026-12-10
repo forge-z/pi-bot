@@ -133,7 +133,7 @@ Keep the old volume as a backup for a few days.
 
 Back up the volume before upgrading. The first boot of the release that introduced the job migration migrates `pending_jobs` by adding columns. SQLite `ALTER TABLE` has no down migration. On startup, leftover `mcp_calls` rows whose id starts with `mcp-stage:` are deleted, and a call left `running` is reclassified (`failed` for a read, `uncertain` for a write). The jobs poller then deletes finished job rows older than 30 days. Open rows stay. There is no rollback of that data: restore the backup if you need the previous volume. The `durable.sqlite` migrations to schema 2, and in Pi 1.8.0 to schema 3, have no rollback either.
 
-Rolling the image back without restoring the backup leaves the ledger on a shape the previous release may not read. Pi 1.8.0 migrates `durable.sqlite` to SQLite schema 3 and writes `pi.tool` version 4 and `pi.generation` version 3; an earlier image cannot read a schema 3 ledger and blocks those tasks.
+Rolling the image back without restoring the backup leaves the ledger on a shape the previous release may not read. Pi 1.8.0 migrates `durable.sqlite` to SQLite schema 3 and writes `pi.tool` version 4 and `pi.generation` version 3; an earlier image cannot read a schema 3 ledger and blocks those tasks. Pi 1.9.0 keeps schema 3, so an image on 1.8.0 still reads a ledger written by 1.9.0.
 
 - A push to `main` runs type checking, linting, format checking, the build, offline tests, Compose validation, and a container smoke test.
 - To rebuild locally, use `npm run compose:up` or `SOURCE_COMMIT=$(git rev-parse HEAD) docker compose up -d --build`.
