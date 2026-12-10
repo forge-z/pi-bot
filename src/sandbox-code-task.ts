@@ -1,8 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { parse } from "yaml";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Runtime } from "./runtime.js";
 import {
@@ -11,11 +9,7 @@ import {
   resolveTemplates,
   sandboxCall,
 } from "./discover.js";
-import {
-  findRole,
-  loadHarnessConfig,
-  userConfigPath,
-} from "./harness-config.js";
+import { findRole, loadHarnessConfig } from "./harness-config.js";
 import { readPath, renderTemplate } from "./job-manifest.js";
 import { McpNotSentError, PolicyError } from "./mcp.js";
 import {
@@ -49,7 +43,6 @@ interface Task {
   goal?: string;
   parameters: TSchema;
   exec: { tool: string; args?: Record<string, unknown>; exitCodePath?: string };
-  defaultExec?: Task["exec"];
   allow?: {
     field: string;
     patterns?: string;
@@ -63,29 +56,6 @@ interface Task {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-const localPolicies = new WeakMap<object, Task["policy"]>();
-
-/** An explicit exec block can carry its own policy without inheriting the example's. */
-function taskPolicy(task: Task, env: Env): Task["policy"] {
-  // The shipped YAML aliases exec. The harness replaces that object only when
-  // it accepts an override for the launcher, even if the override is partial.
-  if (!task.defaultExec || task.exec === task.defaultExec) return task.policy;
-  if (localPolicies.has(task)) return localPolicies.get(task);
-  let policy = task.policy;
-  try {
-    const config: unknown = parse(readFileSync(userConfigPath(env), "utf8"));
-    const local = isRecord(config) ? config.sandbox_code_task : undefined;
-    if (isRecord(local) && isRecord(local.exec))
-      policy = isRecord(local.policy)
-        ? (local.policy as Task["policy"])
-        : undefined;
-  } catch {
-    // The harness has already handled missing or invalid configuration.
-  }
-  localPolicies.set(task, policy);
-  return policy;
 }
 
 /** The config block, or undefined when it is incomplete. */
@@ -103,7 +73,6 @@ function readTask(env: Env): Task | undefined {
     return undefined;
   return {
     ...task,
-    policy: taskPolicy(task, env),
     parameters: isRecord(task.parameters)
       ? (task.parameters as TSchema)
       : Type.Object({}),

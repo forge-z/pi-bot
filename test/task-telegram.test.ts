@@ -230,6 +230,78 @@ test("completed cron queues one Telegram result and retry/restart never duplicat
   }
 });
 
+test("task settlement flushes Telegram with no SQLite transaction open", async () => {
+  const f = await fixture();
+  try {
+    const open: boolean[] = [];
+    f.app.flushTelegramPending = async () => {
+      open.push(f.app.store.db.isTransaction);
+      await f.engine().flush();
+    };
+    const run = await f.run();
+    assert.equal(run.state, "done");
+    assert.ok(open.length >= 3);
+    assert.deepEqual(
+      open.filter((inside) => inside),
+      [],
+    );
+    assert.equal(f.sent.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test(
+  "a failed flush during task settlement keeps the delivery it already sent",
+  { timeout: 10000 },
+  async () => {
+    const f = await fixture();
+    f.faux.setResponses(
+      Array.from({ length: 4 }, () => async () => {
+        throw new Error("provider down");
+      }),
+    );
+    try {
+      let thrown = false;
+      // The first flush sends the failure notice; every later one fails, as a
+      // dropped connection would after Telegram accepted the message.
+      f.app.flushTelegramPending = () => {
+        if (f.sent.length === 0) return f.engine().flush();
+        thrown = true;
+        const failed = Promise.reject(new Error("network down"));
+        failed.catch(() => {});
+        return failed;
+      };
+      f.time = epoch + 60000;
+      await f.tasks.tick();
+      await (await f.app.conversation(f.id)).waitForIdle(context);
+      for (let n = 0; n < 400 && !thrown; n++)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(thrown, true);
+      assert.equal(f.sent.length, 1);
+      assert.match(f.sent[0]!.text, /did not finish/);
+      assert.deepEqual(
+        f.app.store
+          .all<{ state: string }>("SELECT state FROM deliveries")
+          .map(({ state }) => state),
+        ["sent"],
+      );
+      // The request stays pending, so restart recovery settles it again.
+      assert.equal(
+        f.app.store.all("SELECT 1 FROM requests WHERE status='pending'").length,
+        1,
+      );
+      await f.reopen();
+      await f.tasks.tick();
+      await f.engine().flush();
+      assert.equal(f.sent.length, 1);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 test("web-only tasks keep a durable web decision and never queue Telegram deliveries", async () => {
   const f = await fixture();
   try {

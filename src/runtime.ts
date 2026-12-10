@@ -3985,53 +3985,48 @@ export class Runtime {
           this.flushTelegramPending?.();
         }
         if (source === "job") this.pendingJobs.leaveJobTurn(conversationId);
+        if (source !== "web" && source !== "telegram" && source !== "whatsapp")
+          this.logQuietRun(conversationId, requestId, answer);
+        const failure =
+          source === "task" && settled.status !== "done"
+            ? settleFailureReason(settled)
+            : null;
+        if (source === "task") {
+          // A goal round speaks only through notify: no failure notice and
+          // no final text. /goal list shows the error; exhaustion blocks it.
+          const goalRound = !!this.tasks.goalRunTask(conversationId, requestId);
+          // A runner failure is the system's message, with the real category.
+          // The model's own text is never delivered from here.
+          if (failure && !goalRound)
+            queueTaskTelegram(
+              this.store,
+              conversationId,
+              requestId,
+              `The task did not finish (${settleFailureCategory(settled)}). See tasks_runs for the reason.`,
+              "task-failure",
+            );
+          else if (!failure) {
+            const delivery = this.store.get<{ delivery: string | null }>(
+              "SELECT delivery FROM task_runs WHERE requestId=?",
+              requestId,
+            )?.delivery;
+            if (delivery === "web" && !goalRound)
+              queueTaskTelegram(this.store, conversationId, requestId, answer);
+          }
+          // queueTaskTelegram commits on its own. The flush is network I/O, so
+          // it runs with no transaction open: a rollback must never undo a
+          // delivery Telegram already accepted, nor block another writer.
+          for (let pass = 0; pass < 2; pass += 1) {
+            const flushed = this.flushTelegramPending?.();
+            if (flushed) await flushed;
+          }
+        }
         this.store.db.exec("SAVEPOINT request_settlement");
         try {
-          if (
-            source !== "web" &&
-            source !== "telegram" &&
-            source !== "whatsapp"
-          )
-            this.logQuietRun(conversationId, requestId, answer);
           if (source === "task") {
-            const failure =
-              settled.status === "done" ? null : settleFailureReason(settled);
             const summary = failure
               ? `The task did not finish: ${failure}`
               : answer;
-            // A goal round speaks only through notify: no failure notice and
-            // no final text. /goal list shows the error; exhaustion blocks it.
-            const goalRound = !!this.tasks.goalRunTask(
-              conversationId,
-              requestId,
-            );
-            // A runner failure is the system's message, with the real category.
-            // The model's own text is never delivered from here.
-            if (failure && !goalRound)
-              queueTaskTelegram(
-                this.store,
-                conversationId,
-                requestId,
-                `The task did not finish (${settleFailureCategory(settled)}). See tasks_runs for the reason.`,
-                "task-failure",
-              );
-            else if (!failure) {
-              const delivery = this.store.get<{ delivery: string | null }>(
-                "SELECT delivery FROM task_runs WHERE requestId=?",
-                requestId,
-              )?.delivery;
-              if (delivery === "web" && !goalRound)
-                queueTaskTelegram(
-                  this.store,
-                  conversationId,
-                  requestId,
-                  answer,
-                );
-            }
-            for (let pass = 0; pass < 2; pass += 1) {
-              const flushed = this.flushTelegramPending?.();
-              if (flushed) await flushed;
-            }
             const delivery = this.store.get<{ delivery: string | null }>(
               "SELECT delivery FROM task_runs WHERE requestId=? AND COALESCE(conversationId,(SELECT conversationId FROM tasks WHERE id=task_runs.taskId))=?",
               requestId,

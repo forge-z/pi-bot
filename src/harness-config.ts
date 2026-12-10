@@ -65,7 +65,7 @@ const SUBAGENT_DEFAULTS: SubagentsConfig = {
 };
 
 /** Default wall clock budget for one interactive turn. */
-export const DEFAULT_INTERACTIVE_BUDGET_MS = 180_000;
+export const DEFAULT_INTERACTIVE_BUDGET_MS = 600_000;
 
 export interface DurableTaskConfig {
   maxTurns: number;
@@ -120,8 +120,8 @@ export interface HarnessConfig {
 }
 
 const WEB_DEFAULTS: WebConfig = {
-  search: ["exa", "firecrawl"],
-  extract: ["exa", "firecrawl"],
+  search: ["exa", "context"],
+  extract: ["exa", "context"],
 };
 
 function webFrom(value: unknown): WebConfig {
@@ -407,7 +407,7 @@ function durableTasksFrom(value: unknown): DurableTaskConfig {
     wallClockMs: integer(
       "wall_clock_ms",
       DURABLE_TASK_DEFAULTS.wallClockMs,
-      Number.MIN_SAFE_INTEGER,
+      1,
       Number.MAX_SAFE_INTEGER,
     ),
   };
@@ -862,6 +862,32 @@ function readDocument(
   return { doc: parsed as Record<string, unknown> };
 }
 
+/**
+ * The shipped `sandbox_code_task.policy` belongs to the shipped launcher. A
+ * partial override (args, timeout, exitCodePath) keeps it. Another `exec.tool`
+ * keeps only the policy the user declares; none means writes are optional.
+ */
+function sandboxTaskFrom(
+  merged: unknown,
+  base: Record<string, unknown>,
+  user: Record<string, unknown>,
+) {
+  const shipped = isRecord(base.sandbox_code_task)
+    ? base.sandbox_code_task
+    : {};
+  if (
+    !isRecord(merged) ||
+    !isRecord(merged.exec) ||
+    !isRecord(shipped.exec) ||
+    merged.exec.tool === shipped.exec.tool
+  )
+    return merged;
+  const own = isRecord(user.sandbox_code_task) ? user.sandbox_code_task : {};
+  const task = { ...merged };
+  delete task.policy;
+  return isRecord(own.policy) ? { ...task, policy: own.policy } : task;
+}
+
 /** Loads defaults and the user file. Malformed YAML is logged once. */
 export function loadHarnessConfig(env: Env = process.env): HarnessConfig {
   const defaults = defaultsPath();
@@ -887,7 +913,14 @@ export function loadHarnessConfig(env: Env = process.env): HarnessConfig {
   const merged = merge(usableBase, usableUser);
   const config = isRecord(merged)
     ? configFrom(
-        merged,
+        {
+          ...merged,
+          sandbox_code_task: sandboxTaskFrom(
+            merged.sandbox_code_task,
+            usableBase,
+            usableUser,
+          ),
+        },
         over.problem
           ? { enabled: false }
           : memoryFrom(merged.memory, usableUser),

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { Store } from "../src/store.js";
 import { mcpCallIsDeclaredRead, mcpCallIsReadOnly } from "../src/mcp-calls.js";
 import {
@@ -748,4 +749,52 @@ test("A removed memory backend logs one warning and keeps the local memory", asy
     ]);
   }
   assert.equal(error.mock.callCount(), 0);
+});
+
+test("code fallbacks match config.default.yaml and wall_clock_ms must be at least 1", async (t) => {
+  const root = await dir();
+  try {
+    const shipped = parse(
+      await readFile(
+        new URL("../config.default.yaml", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      interactive_turn_budget_seconds: number;
+      web: { search: string[]; extract: string[] };
+      durable_tasks: { wall_clock_ms: number };
+    };
+    const log = t.mock.method(console, "error", () => {});
+    for (const wall of [0, -5]) {
+      const path = join(root, `invalid-${wall}.yaml`);
+      // Every value below is invalid, so each field falls back to the code default.
+      await writeFile(
+        path,
+        `interactive_turn_budget_seconds: -1\nweb:\n  search: [local]\n  extract: [brave]\ndurable_tasks: { wall_clock_ms: ${wall} }\n`,
+      );
+      const config = loadHarnessConfig({ CONFIG_FILE: path });
+      assert.equal(
+        config.interactiveTurnBudgetMs,
+        shipped.interactive_turn_budget_seconds * 1000,
+      );
+      assert.deepEqual(config.web, {
+        search: shipped.web.search,
+        extract: shipped.web.extract,
+      });
+      assert.equal(
+        config.durableTasks.wallClockMs,
+        shipped.durable_tasks.wall_clock_ms,
+      );
+    }
+    assert.equal(
+      log.mock.calls.filter(
+        ({ arguments: args }) =>
+          args[0] ===
+          "Pi-Agent: durable_tasks.wall_clock_ms is invalid. Using the default.",
+      ).length,
+      2,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

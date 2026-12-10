@@ -852,6 +852,66 @@ test("an ignored config cannot relax the shipped sandbox policy", async () => {
   }
 });
 
+test("a partial exec override keeps the shipped writes policy", async () => {
+  const f = await createFixture(
+    {},
+    "sandbox_code_task:\n  exec:\n    args:\n      input:\n        timeoutSeconds: 30\n",
+  );
+  try {
+    const convId = await f.app.create("Read-only");
+    const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+    const result = await tool.execute(
+      { repo: "example/app", agent: "pi", prompt: "review" },
+      { conversationId: convId } as unknown as ToolExecutionApi,
+      context,
+    );
+    assert.equal(result.isError, true);
+    assert.match(getText(result), /^The shared Instabox does not accept/);
+    assert.match(sandboxTaskSteer(f.env) ?? "", /writes=true/);
+    assert.equal(f.calls.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const { name, policy, steer, refusal } of [
+  {
+    name: "another exec.tool with no policy of its own leaves writes optional",
+    policy: "",
+    steer: /call sandbox_code_task once\. Never poll/,
+    refusal: undefined,
+  },
+  {
+    name: "another exec.tool uses only the policy the user declares",
+    policy: "  policy:\n    writes: required\n",
+    steer: /writes=true/,
+    refusal: /^This sandbox does not accept read-only tasks/,
+  },
+]) {
+  test(name, async () => {
+    const f = await createFixture(
+      {},
+      `sandbox_code_task:\n${policy}  exec:\n    tool: tools.other.exec\n`,
+    );
+    try {
+      assert.match(sandboxTaskSteer(f.env) ?? "", steer);
+      if (!refusal) return;
+      const convId = await f.app.create("Read-only");
+      const tool = createSandboxCodeTaskTool(f.app, f.env)!;
+      const result = await tool.execute(
+        { repo: "example/app", agent: "pi", prompt: "review" },
+        { conversationId: convId } as unknown as ToolExecutionApi,
+        context,
+      );
+      assert.equal(result.isError, true);
+      assert.match(getText(result), refusal);
+      assert.equal(f.calls.length, 0);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
 for (const [name, policy] of [
   ["optional writes policy", "  policy:\n    writes: optional\n"],
   ["a legacy block with no policy", ""],

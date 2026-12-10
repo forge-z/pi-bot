@@ -277,7 +277,7 @@ topic that asked is told when the machine is ready:
 
 ### Sandbox code tasks (`sandbox_code_task`)
 
-`sandbox_code_task` ships with Instabox. Configure another sandbox with its own `exec` block and `async_jobs` manifest. Set `policy.writes` to `required` to refuse read-only tasks, `allow.env` to name the repository allowlist variable, and `exec.exitCodePath` to read the launcher's exit code.
+`sandbox_code_task` ships with Instabox. Configure another sandbox with its own `exec` block and `async_jobs` manifest. Set `policy.writes` to `required` to refuse read-only tasks (the shipped policy applies only while `exec.tool` is the shipped launcher; overriding just `exec.args`, a timeout or `exec.exitCodePath` keeps it, and another `exec.tool` uses only the `policy` you declare, optional when absent), `allow.env` to name the repository allowlist variable, and `exec.exitCodePath` to read the launcher's exit code.
 
 ```yaml
 sandbox_code_task:

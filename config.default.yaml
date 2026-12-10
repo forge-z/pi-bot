@@ -234,10 +234,13 @@ sandbox_code_task:
   goal: prompt
   idPrefix: "cj-"
   server: executor
+  # This policy follows exec.tool. Overriding only exec.args, a timeout or
+  # exec.exitCodePath keeps it. Another exec.tool uses only the policy declared
+  # next to it in $DATA_DIR/config.yaml; with none, writes are optional.
   policy:
     writes: required
     readonlyMessage: "The shared Instabox does not accept read-only tasks. No task started. Do not switch to writes=true without user authorization to run with write access."
-  exec: &sandbox_default_exec
+  exec:
     tool: "tools.instabox.machines.exec"
     exitCodePath: exitCode
     args:
@@ -247,9 +250,6 @@ sandbox_code_task:
         cmd: "bash ~/bin/start-job.sh ${job_id}"
         timeoutSeconds: 15
         stdin: "${payload}"
-  # Tracks the shipped launcher across the recursive config merge. A local
-  # exec block declares its own policy. Set writes: required there to keep it.
-  defaultExec: *sandbox_default_exec
   allow:
     field: repo
     patterns: ""
