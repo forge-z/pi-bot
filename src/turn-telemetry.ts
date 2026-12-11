@@ -11,7 +11,8 @@
  * guardToolExecutors, McpCalls.execute, Store get/all/run and queueTelegram,
  * Telegram deliverPending).
  */
-import type { Message, Usage } from "@earendil-works/pi-ai";
+import { boundOutput } from "@earendil-works/chord/output";
+import type { Message, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { resolve } from "node:path";
 import {
@@ -30,6 +31,12 @@ export const TURN_TELEMETRY_LINE = "turn_telemetry";
 export const MAX_MCP_CALL_ENTRIES = 8;
 /** Per-turn MCP catalogs kept; the rest only count. */
 export const MAX_CATALOG_ENTRIES = 16;
+/** The harness bounds a tool's output text to these when the tool sets none. */
+const HARNESS_OUTPUT_LIMITS = {
+  maxBytes: 50 * 1024,
+  maxLines: 2000,
+  retain: "head",
+} as const;
 /** Delivery batches a turn waits for before it is emitted. */
 const MAX_DELIVERY_PREFIXES = 8;
 /** Turns tracked at once. A turn past the cap is not measured. */
@@ -68,6 +75,8 @@ export interface ToolEntry {
   bytes: number;
   calls: number;
   errors: number;
+  /** UTF-8 bytes of the results the model got from this tool in the turn. */
+  resultBytes: number;
 }
 interface McpCallEntry {
   server: string;
@@ -154,10 +163,10 @@ export class TurnCollector {
   private callMs = 0;
   private callMax = 0;
   private callWait = 0;
-  /** Tool name -> calls and errors in this turn. */
+  /** Tool name -> calls, errors and result bytes in this turn. */
   private readonly toolCalls = new Map<
     string,
-    { calls: number; errors: number }
+    { calls: number; errors: number; resultBytes: number }
   >();
   private queuedCount = 0;
   private whatsapp = 0;
@@ -296,11 +305,16 @@ export class TurnCollector {
       });
   }
   /** One tool execution finished; `ok` false when it threw or returned an error. */
-  toolCall(name: string, ok: boolean) {
+  toolCall(name: string, ok: boolean, resultBytes = 0) {
     if (this.ended) return;
-    const counts = this.toolCalls.get(name) ?? { calls: 0, errors: 0 };
+    const counts = this.toolCalls.get(name) ?? {
+      calls: 0,
+      errors: 0,
+      resultBytes: 0,
+    };
     counts.calls += 1;
     if (!ok) counts.errors += 1;
+    counts.resultBytes += resultBytes;
     this.toolCalls.set(name, counts);
   }
   settled(status: string) {
@@ -385,6 +399,7 @@ export class TurnCollector {
         bytes: sizes.get(name) ?? 0,
         calls: this.toolCalls.get(name)?.calls ?? 0,
         errors: this.toolCalls.get(name)?.errors ?? 0,
+        resultBytes: this.toolCalls.get(name)?.resultBytes ?? 0,
       }))
       .sort((a, b) => b.calls - a.calls || b.bytes - a.bytes);
   }
@@ -445,6 +460,41 @@ export function measurePrompt(
     catalogsDropped: Math.max(0, catalogs.length - MAX_CATALOG_ENTRIES),
     toolList,
   };
+}
+
+/**
+ * UTF-8 bytes the model gets from one tool call: the output text as the harness
+ * bounds it to the tool's limits, plus the JSON of any other part. A thrown error
+ * counts its message. The harness's own `<harness>` notes are not counted.
+ */
+export function toolResultBytes(
+  outcome: { output?: ToolResultMessage["content"] } | { error: unknown },
+  limits: {
+    maxBytes?: number;
+    maxLines?: number;
+    retain?: "head" | "tail";
+  } = {},
+): number {
+  if ("error" in outcome) {
+    const { error } = outcome;
+    return Buffer.byteLength(
+      error instanceof Error ? error.message : String(error),
+      "utf8",
+    );
+  }
+  let text = "";
+  let other = 0;
+  for (const part of outcome.output ?? []) {
+    if (part.type === "text") text += part.text;
+    else other += Buffer.byteLength(JSON.stringify(part), "utf8");
+  }
+  if (!text) return other;
+  const bounded = boundOutput(text, {
+    maxBytes: limits.maxBytes ?? HARNESS_OUTPUT_LIMITS.maxBytes,
+    maxLines: limits.maxLines ?? HARNESS_OUTPUT_LIMITS.maxLines,
+    retain: limits.retain ?? HARNESS_OUTPUT_LIMITS.retain,
+  });
+  return other + bounded.bytes;
 }
 
 // Process-wide SQLite counter. It runs only while some turn is open.
@@ -559,9 +609,16 @@ export class TurnTelemetry {
       (() => {})
     );
   }
-  /** A tool of this conversation's open turn finished running. */
-  toolCall(conversationId: string, name: string, ok: boolean) {
-    quiet(() => this.turnOf(conversationId)?.collector.toolCall(name, ok));
+  /** A tool of this conversation's open turn finished running. `resultBytes` runs only when a turn is open. */
+  toolCall(
+    conversationId: string,
+    name: string,
+    ok: boolean,
+    resultBytes: () => number = () => 0,
+  ) {
+    quiet(() =>
+      this.turnOf(conversationId)?.collector.toolCall(name, ok, resultBytes()),
+    );
   }
   /** Emit every parked turn now, with its deliveries still pending. */
   flush() {
