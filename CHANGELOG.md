@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `@earendil-works/pi-durable`, `@earendil-works/pi-ai` and `@earendil-works/chord` moved from 1.9.0 to 1.9.1. The patch names the active model in a `model` section of the system prompt, counts tool results, cache warmups, compactions and branch summaries in the exported session header, and stops Pi from hanging on exit, `/reload` or disabling an MCP server when a stdio launcher leaves a process holding its output open — the case of an MCP server started through a wrapper. No API change; the suite passes unchanged.
 - Default timezone is now `UTC` when `TZ` is unset or invalid, matching long-term memory, `.env.example`, and the container default (previously `America/Sao_Paulo` in the assistant prompt, job tick clock, and new schedules). Existing saved schedules keep their stored timezone.
 - `config.default.yaml` no longer ships provider-specific `async_jobs` (`tinyfish`, `instabox_status`) or `sandbox_code_task` defaults; without `sandbox_code_task` configured, that tool is not registered. Complete copy-paste examples now live in [docs/jobs.md](docs/jobs.md).
 - Sandbox code tasks take their write policy, allowlist environment variable, and launcher exit-code path from `sandbox_code_task` configuration. The shipped sandbox keeps its write approval and its legacy repository allowlist fallback.
