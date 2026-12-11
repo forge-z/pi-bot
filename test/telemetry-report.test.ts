@@ -382,12 +382,13 @@ test("readTurnRecords includes today when a sub-24h window crosses midnight", as
   }
 });
 
-function toolCalls(...calls: [string, number, number?][]) {
-  return calls.map(([name, count, errors]) => ({
+function toolCalls(...calls: [string, number, number?, number?][]) {
+  return calls.map(([name, count, errors, resultBytes]) => ({
     name,
     bytes: 100,
     calls: count,
     errors: errors ?? 0,
+    resultBytes: resultBytes ?? 0,
   }));
 }
 
@@ -455,4 +456,46 @@ test("readTurnRecords keeps the tool list for the report", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("the tool calls line shows the result volume of tools that returned bytes", () => {
+  const stats = summarizeTurns([
+    turnRecord({
+      turn: "a",
+      toolList: toolCalls(["mail", 1, 0, 1000], ["notify", 2], ["idle", 0]),
+    }),
+    turnRecord({ turn: "b", toolList: toolCalls(["mail", 1, 1, 1048]) }),
+  ]);
+  assert.equal(
+    formatTelemetryReport(stats, 24).split("\n").at(-1),
+    "Tool calls: mail×2 (2.0 KB), notify×2",
+  );
+  const one = summarizeTurns([
+    turnRecord({ toolList: toolCalls(["mail", 1, 0, 1000]) }),
+  ]);
+  assert.equal(
+    formatTelemetryReport(one, 24).split("\n").at(-1),
+    "Tool calls: mail×1 (1.0 KB)",
+  );
+});
+
+test("records without resultBytes add 0 and keep the old tool calls line", () => {
+  // As written before resultBytes existed.
+  const old = [
+    { name: "weather", bytes: 100, calls: 2, errors: 0 },
+  ] as TurnRecord["toolList"];
+  const stats = summarizeTurns([
+    turnRecord({ turn: "old", toolList: old }),
+    turnRecord({ turn: "new", toolList: toolCalls(["weather", 1, 0, 2048]) }),
+  ]);
+  assert.equal(
+    formatTelemetryReport(stats, 24).split("\n").at(-1),
+    "Tool calls: weather×3 (2.0 KB)",
+  );
+  assert.equal(
+    formatTelemetryReport(summarizeTurns([turnRecord({ toolList: old })]), 24)
+      .split("\n")
+      .at(-1),
+    "Tool calls: weather×2",
+  );
 });

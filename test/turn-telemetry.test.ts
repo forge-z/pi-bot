@@ -162,9 +162,9 @@ test("the collector aggregates a known sequence, caps the MCP call list and coun
     mcpCallsDropped: 2,
     // MCP calls feed mcpCallList; toolList counts only the tool executors.
     toolList: [
-      { name: "mcp_alpha_b", bytes: 400, calls: 0, errors: 0 },
-      { name: "notify", bytes: 300, calls: 0, errors: 0 },
-      { name: "mcp_alpha_a", bytes: 200, calls: 0, errors: 0 },
+      { name: "mcp_alpha_b", bytes: 400, calls: 0, errors: 0, resultBytes: 0 },
+      { name: "notify", bytes: 300, calls: 0, errors: 0, resultBytes: 0 },
+      { name: "mcp_alpha_a", bytes: 200, calls: 0, errors: 0, resultBytes: 0 },
     ],
     sqlite: { queries: 15, ms: 3.5 },
     delivery: {

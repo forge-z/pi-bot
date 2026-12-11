@@ -19,8 +19,8 @@ interface TurnStats {
   output: PercentileStats;
   totalMs: PercentileStats;
   mcpTotalMs: PercentileStats;
-  /** Calls per tool over the model turns, most called first. */
-  toolCalls: [string, number][];
+  /** Calls and result bytes per tool over the model turns, most called first. */
+  toolCalls: [name: string, calls: number, resultBytes: number][];
 }
 
 const TELEMETRY_DEFAULT_HOURS = 24;
@@ -139,20 +139,27 @@ function internalTurn(record: TurnRecord) {
   return finite(record.requests) && record.requests === 0;
 }
 
-function toolCallTotals(records: TurnRecord[]): [string, number][] {
-  const totals = new Map<string, number>();
+function toolCallTotals(records: TurnRecord[]): TurnStats["toolCalls"] {
+  const totals = new Map<string, [calls: number, resultBytes: number]>();
   for (const record of records) {
     // Records written before the tool list existed have none.
     if (!Array.isArray(record.toolList)) continue;
     for (const tool of record.toolList) {
       if (typeof tool?.name !== "string" || !finite(tool.calls)) continue;
-      if (tool.calls > 0)
-        totals.set(tool.name, (totals.get(tool.name) ?? 0) + tool.calls);
+      if (tool.calls <= 0) continue;
+      // Records written before resultBytes existed add 0.
+      const bytes = finite(tool.resultBytes) ? tool.resultBytes : 0;
+      const [calls, resultBytes] = totals.get(tool.name) ?? [0, 0];
+      totals.set(tool.name, [calls + tool.calls, resultBytes + bytes]);
     }
   }
-  return [...totals].sort(
-    ([nameA, a], [nameB, b]) => b - a || nameA.localeCompare(nameB),
-  );
+  return [...totals]
+    .map(([name, [calls, resultBytes]]): TurnStats["toolCalls"][number] => [
+      name,
+      calls,
+      resultBytes,
+    ])
+    .sort(([nameA, a], [nameB, b]) => b - a || nameA.localeCompare(nameB));
 }
 
 export function summarizeTurns(records: TurnRecord[]): TurnStats {
@@ -198,11 +205,14 @@ function metricLine(label: string, stats: PercentileStats, unit: string) {
   return `${label}: ${sampleCount(stats.samples)}; p50 ${metric(stats.p50)} ${unit}; p95 ${metric(stats.p95)} ${unit}`;
 }
 
-function toolCallsLine(calls: [string, number][]): string[] {
+function toolCallsLine(calls: TurnStats["toolCalls"]): string[] {
   if (!calls.length) return [];
   const shown = calls
     .slice(0, MAX_TOOL_CALL_NAMES)
-    .map(([name, count]) => `${name}×${count}`);
+    .map(
+      ([name, count, bytes]) =>
+        `${name}×${count}${bytes > 0 ? ` (${(bytes / 1024).toFixed(1)} KB)` : ""}`,
+    );
   const more = calls.length - shown.length;
   if (more > 0) shown.push(`+${more} more`);
   return [`Tool calls: ${shown.join(", ")}`];

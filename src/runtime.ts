@@ -94,7 +94,11 @@ import {
 } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { logFailure } from "./log.js";
-import { measurePrompt, turnTelemetry } from "./turn-telemetry.js";
+import {
+  measurePrompt,
+  toolResultBytes,
+  turnTelemetry,
+} from "./turn-telemetry.js";
 import { receiptFooter, TurnReceipts } from "./turn-receipts.js";
 import lockfile from "proper-lockfile";
 import {
@@ -2439,18 +2443,29 @@ export class Runtime {
             }
           },
         };
-        // Telemetry only: counts the call and its failure, never changes it.
+        // Telemetry only: counts the call, its failure and the size of its
+        // result, never changes it.
         const execute = guarded.execute;
         guarded.execute = async (...args) => {
           const api = args[1] as ToolExecutionApi | undefined;
           let ok = false;
+          let outcome: Parameters<typeof toolResultBytes>[0] = {};
           try {
             const result = await execute(...args);
             ok = !result.isError;
+            outcome = result;
             return result;
+          } catch (error) {
+            outcome = { error };
+            throw error;
           } finally {
             if (api?.conversationId !== undefined)
-              turnTelemetry.toolCall(String(api.conversationId), tool.name, ok);
+              turnTelemetry.toolCall(
+                String(api.conversationId),
+                tool.name,
+                ok,
+                () => toolResultBytes(outcome, tool.outputLimits),
+              );
           }
         };
         this.guardedTools.add(guarded);
