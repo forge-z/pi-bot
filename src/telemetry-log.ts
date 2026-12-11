@@ -19,12 +19,16 @@ interface TurnStats {
   output: PercentileStats;
   totalMs: PercentileStats;
   mcpTotalMs: PercentileStats;
+  /** Calls per tool over the model turns, most called first. */
+  toolCalls: [string, number][];
 }
 
 const TELEMETRY_DEFAULT_HOURS = 24;
 const TELEMETRY_MAX_HOURS = 168;
 const HOUR_MS = 3_600_000;
 const MAX_READ_DAYS = 8;
+/** Tool names shown on the tool calls line; the rest become `+K more`. */
+const MAX_TOOL_CALL_NAMES = 8;
 
 function telemetryFileName(day: Date) {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -135,6 +139,22 @@ function internalTurn(record: TurnRecord) {
   return finite(record.requests) && record.requests === 0;
 }
 
+function toolCallTotals(records: TurnRecord[]): [string, number][] {
+  const totals = new Map<string, number>();
+  for (const record of records) {
+    // Records written before the tool list existed have none.
+    if (!Array.isArray(record.toolList)) continue;
+    for (const tool of record.toolList) {
+      if (typeof tool?.name !== "string" || !finite(tool.calls)) continue;
+      if (tool.calls > 0)
+        totals.set(tool.name, (totals.get(tool.name) ?? 0) + tool.calls);
+    }
+  }
+  return [...totals].sort(
+    ([nameA, a], [nameB, b]) => b - a || nameA.localeCompare(nameB),
+  );
+}
+
 export function summarizeTurns(records: TurnRecord[]): TurnStats {
   const modelTurns = records.filter((record) => !internalTurn(record));
   const usages = modelTurns.flatMap((record) =>
@@ -161,6 +181,7 @@ export function summarizeTurns(records: TurnRecord[]): TurnStats {
     mcpTotalMs: percentileStats(
       modelTurns.map((record) => record.mcpCalls.totalMs),
     ),
+    toolCalls: toolCallTotals(modelTurns),
   };
 }
 
@@ -177,6 +198,16 @@ function metricLine(label: string, stats: PercentileStats, unit: string) {
   return `${label}: ${sampleCount(stats.samples)}; p50 ${metric(stats.p50)} ${unit}; p95 ${metric(stats.p95)} ${unit}`;
 }
 
+function toolCallsLine(calls: [string, number][]): string[] {
+  if (!calls.length) return [];
+  const shown = calls
+    .slice(0, MAX_TOOL_CALL_NAMES)
+    .map(([name, count]) => `${name}×${count}`);
+  const more = calls.length - shown.length;
+  if (more > 0) shown.push(`+${more} more`);
+  return [`Tool calls: ${shown.join(", ")}`];
+}
+
 export function formatTelemetryReport(
   stats: TurnStats,
   windowHours: number,
@@ -189,6 +220,7 @@ export function formatTelemetryReport(
     metricLine("Output per turn", stats.output, "tokens"),
     metricLine("Turn duration", stats.totalMs, "ms"),
     metricLine("MCP tools", stats.mcpTotalMs, "ms"),
+    ...toolCallsLine(stats.toolCalls),
   ].join("\n");
 }
 

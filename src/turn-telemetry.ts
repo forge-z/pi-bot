@@ -7,8 +7,9 @@
  * message, prompt, tool-argument or tool-output text.
  *
  * To turn it off, set TURN_TELEMETRY_ENABLED to false. To remove it, delete this
- * module and its call sites (runtime monitorSubmission and beforeRequest,
- * McpCalls.execute, Store get/all/run and queueTelegram, Telegram deliverPending).
+ * module and its call sites (runtime monitorSubmission, beforeRequest and
+ * guardToolExecutors, McpCalls.execute, Store get/all/run and queueTelegram,
+ * Telegram deliverPending).
  */
 import type { Message, Usage } from "@earendil-works/pi-ai";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
@@ -59,6 +60,14 @@ export interface PromptSize {
   toolTokens: number;
   catalogs: CatalogSize[];
   catalogsDropped: number;
+  /** Each tool of the prompt with its serialized size. */
+  toolList: { name: string; bytes: number }[];
+}
+export interface ToolEntry {
+  name: string;
+  bytes: number;
+  calls: number;
+  errors: number;
 }
 interface McpCallEntry {
   server: string;
@@ -102,6 +111,8 @@ export interface TurnRecord {
   };
   mcpCallList: McpCallEntry[];
   mcpCallsDropped: number;
+  /** Tools of the prompt, most called first, then the largest. */
+  toolList: ToolEntry[];
   sqlite: SqliteTotals;
   delivery: {
     queued: number;
@@ -143,6 +154,11 @@ export class TurnCollector {
   private callMs = 0;
   private callMax = 0;
   private callWait = 0;
+  /** Tool name -> calls and errors in this turn. */
+  private readonly toolCalls = new Map<
+    string,
+    { calls: number; errors: number }
+  >();
   private queuedCount = 0;
   private whatsapp = 0;
   private sent = 0;
@@ -279,6 +295,14 @@ export class TurnCollector {
         ok: entry.ok,
       });
   }
+  /** One tool execution finished; `ok` false when it threw or returned an error. */
+  toolCall(name: string, ok: boolean) {
+    if (this.ended) return;
+    const counts = this.toolCalls.get(name) ?? { calls: 0, errors: 0 };
+    counts.calls += 1;
+    if (!ok) counts.errors += 1;
+    this.toolCalls.set(name, counts);
+  }
   settled(status: string) {
     this.status = safe(status, 32);
   }
@@ -331,6 +355,7 @@ export class TurnCollector {
       },
       mcpCallList: this.calls.map((call) => ({ ...call })),
       mcpCallsDropped: this.callCount - this.calls.length,
+      toolList: this.toolList(),
       sqlite: {
         queries: sqlite.queries - this.sqliteStart.queries,
         ms: ms(sqlite.ms - this.sqliteStart.ms),
@@ -347,6 +372,21 @@ export class TurnCollector {
         maxQueueMs: ms(this.maxQueueMs),
       },
     };
+  }
+  private toolList(): ToolEntry[] {
+    const sizes = new Map<string, number>();
+    for (const tool of this.prompt?.toolList ?? [])
+      sizes.set(tool.name, tool.bytes);
+    // A called tool missing from the last prompt still shows, with 0 bytes.
+    const names = new Set([...sizes.keys(), ...this.toolCalls.keys()]);
+    return [...names]
+      .map((name) => ({
+        name: safe(name, 64),
+        bytes: sizes.get(name) ?? 0,
+        calls: this.toolCalls.get(name)?.calls ?? 0,
+        errors: this.toolCalls.get(name)?.errors ?? 0,
+      }))
+      .sort((a, b) => b.calls - a.calls || b.bytes - a.bytes);
   }
 }
 
@@ -376,6 +416,7 @@ export function measurePrompt(
   let toolCount = 0;
   let toolBytes = 0;
   let toolTokens = 0;
+  const toolList: PromptSize["toolList"] = [];
   for (const tool of getCurrentTools(messages)) {
     const schema = JSON.stringify(toToolDeclaration(tool));
     const bytes = Buffer.byteLength(schema, "utf8");
@@ -383,6 +424,7 @@ export function measurePrompt(
     toolCount += 1;
     toolBytes += bytes;
     toolTokens += tokens;
+    toolList.push({ name: tool.name, bytes });
     const server = owner.get(tool.name);
     const catalog = server === undefined ? undefined : byServer.get(server);
     if (!catalog) continue;
@@ -401,6 +443,7 @@ export function measurePrompt(
     toolTokens,
     catalogs: catalogs.slice(0, MAX_CATALOG_ENTRIES),
     catalogsDropped: Math.max(0, catalogs.length - MAX_CATALOG_ENTRIES),
+    toolList,
   };
 }
 
@@ -515,6 +558,10 @@ export class TurnTelemetry {
       quiet(() => this.callStarted(conversationId, server, tool, queuedAt)) ??
       (() => {})
     );
+  }
+  /** A tool of this conversation's open turn finished running. */
+  toolCall(conversationId: string, name: string, ok: boolean) {
+    quiet(() => this.turnOf(conversationId)?.collector.toolCall(name, ok));
   }
   /** Emit every parked turn now, with its deliveries still pending. */
   flush() {
