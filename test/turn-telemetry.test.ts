@@ -76,6 +76,11 @@ test("the collector aggregates a known sequence, caps the MCP call list and coun
       { server: "alpha", tools: 2, bytes: 600, tokens: 150, deferred: 1 },
     ],
     catalogsDropped: 0,
+    toolList: [
+      { name: "notify", bytes: 300 },
+      { name: "mcp_alpha_a", bytes: 200 },
+      { name: "mcp_alpha_b", bytes: 400 },
+    ],
   });
   collector.request({
     systemBytes: 420,
@@ -87,6 +92,11 @@ test("the collector aggregates a known sequence, caps the MCP call list and coun
       { server: "alpha", tools: 2, bytes: 600, tokens: 150, deferred: 1 },
     ],
     catalogsDropped: 0,
+    toolList: [
+      { name: "notify", bytes: 300 },
+      { name: "mcp_alpha_a", bytes: 200 },
+      { name: "mcp_alpha_b", bytes: 400 },
+    ],
   });
   collector.queued(1100, "7:progress", "telegram", false);
   const calls = MAX_MCP_CALL_ENTRIES + 2;
@@ -150,6 +160,12 @@ test("the collector aggregates a known sequence, caps the MCP call list and coun
       ok: i !== 1,
     })),
     mcpCallsDropped: 2,
+    // MCP calls feed mcpCallList; toolList counts only the tool executors.
+    toolList: [
+      { name: "mcp_alpha_b", bytes: 400, calls: 0, errors: 0 },
+      { name: "notify", bytes: 300, calls: 0, errors: 0 },
+      { name: "mcp_alpha_a", bytes: 200, calls: 0, errors: 0 },
+    ],
     sqlite: { queries: 15, ms: 3.5 },
     delivery: {
       queued: 3,

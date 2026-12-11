@@ -31,6 +31,7 @@ function turnRecord(
     usage?: TurnUsage | null;
     turn?: string;
     requests?: number;
+    toolList?: TurnRecord["toolList"];
   } = {},
 ): TurnRecord {
   const totalMs = overrides.totalMs ?? 100;
@@ -61,6 +62,7 @@ function turnRecord(
     },
     mcpCallList: [],
     mcpCallsDropped: 0,
+    toolList: overrides.toolList ?? [],
     sqlite: { queries: 0, ms: 0 },
     delivery: {
       queued: 0,
@@ -374,6 +376,81 @@ test("readTurnRecords includes today when a sub-24h window crosses midnight", as
     assert.deepEqual(
       records.map((r) => r.turn),
       ["yesterday-turn", "today-turn"],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function toolCalls(...calls: [string, number, number?][]) {
+  return calls.map(([name, count, errors]) => ({
+    name,
+    bytes: 100,
+    calls: count,
+    errors: errors ?? 0,
+  }));
+}
+
+test("the tool calls line sums calls per tool over model turns, most called first", () => {
+  const stats = summarizeTurns([
+    turnRecord({
+      turn: "a",
+      toolList: toolCalls(["weather", 2], ["notify", 1, 1], ["idle", 0]),
+    }),
+    turnRecord({ turn: "b", toolList: toolCalls(["notify", 2], ["idle", 0]) }),
+    turnRecord({ turn: "old" }),
+    turnRecord({
+      turn: "internal",
+      requests: 0,
+      usage: null,
+      toolList: toolCalls(["weather", 9]),
+    }),
+  ]);
+  const lines = formatTelemetryReport(stats, 24).split("\n");
+  assert.equal(lines.length, 8);
+  assert.equal(lines[6], "MCP tools: 3 samples; p50 10 ms; p95 10 ms");
+  assert.equal(lines[7], "Tool calls: notify×3, weather×2");
+});
+
+test("the tool calls line is absent without calls and caps the names at 8", () => {
+  const idle = formatTelemetryReport(
+    summarizeTurns([turnRecord({ toolList: toolCalls(["idle", 0]) })]),
+    24,
+  );
+  assert.doesNotMatch(idle, /Tool calls/);
+  assert.equal(idle.split("\n").length, 7);
+  const many = formatTelemetryReport(
+    summarizeTurns([
+      turnRecord({
+        toolList: toolCalls(
+          ...Array.from(
+            { length: 11 },
+            (_, i) =>
+              [`tool_${String(i).padStart(2, "0")}`, 20 - i] as [
+                string,
+                number,
+              ],
+          ),
+          ["idle", 0],
+        ),
+      }),
+    ]),
+    24,
+  );
+  assert.equal(
+    many.split("\n").at(-1),
+    "Tool calls: tool_00×20, tool_01×19, tool_02×18, tool_03×17, tool_04×16, tool_05×15, tool_06×14, tool_07×13, +3 more",
+  );
+});
+
+test("readTurnRecords keeps the tool list for the report", async () => {
+  const dir = await tempDir();
+  try {
+    appendTurnRecord(dir, turnRecord({ toolList: toolCalls(["weather", 1]) }));
+    const records = readTurnRecords(dir, 0);
+    assert.equal(
+      formatTelemetryReport(summarizeTurns(records), 24).split("\n").at(-1),
+      "Tool calls: weather×1",
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

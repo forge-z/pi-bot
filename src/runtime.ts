@@ -2439,6 +2439,20 @@ export class Runtime {
             }
           },
         };
+        // Telemetry only: counts the call and its failure, never changes it.
+        const execute = guarded.execute;
+        guarded.execute = async (...args) => {
+          const api = args[1] as ToolExecutionApi | undefined;
+          let ok = false;
+          try {
+            const result = await execute(...args);
+            ok = !result.isError;
+            return result;
+          } finally {
+            if (api?.conversationId !== undefined)
+              turnTelemetry.toolCall(String(api.conversationId), tool.name, ok);
+          }
+        };
         this.guardedTools.add(guarded);
         return guarded;
       });
