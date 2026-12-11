@@ -9,7 +9,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { isMap, parse, parseDocument, type Document } from "yaml";
-import { DEFAULT_REACTION_DELAY_MS, reactionDelayMs } from "./reaction-ack.js";
 import type { MemoryConfig } from "./memory.js";
 import { MCP_DEFER_ABOVE_BYTES } from "./mcp.js";
 import {
@@ -103,11 +102,6 @@ export interface HarnessConfig {
   web: WebConfig;
   /** Folder names under `$DATA_DIR/skills`, in prompt order. */
   skillsAlways: string[];
-  /**
-   * Milliseconds before the eyes reaction. `0` reacts immediately.
-   * From `reaction_delay_ms`; missing or invalid stays at the default.
-   */
-  reactionDelayMs: number;
   turnReceiptFooter: boolean;
   /** `subagents` block. Off unless the file turns it on. */
   subagents: SubagentsConfig;
@@ -225,7 +219,6 @@ const EMPTY: HarnessConfig = {
   asyncJob: {},
   web: WEB_DEFAULTS,
   skillsAlways: [],
-  reactionDelayMs: DEFAULT_REACTION_DELAY_MS,
   turnReceiptFooter: false,
   subagents: SUBAGENT_DEFAULTS,
   memory: { enabled: true },
@@ -575,7 +568,6 @@ function configFrom(
     skillsAlways: stringList(
       isRecord(raw.skills) ? raw.skills.always : undefined,
     ),
-    reactionDelayMs: reactionDelayMs(raw.reaction_delay_ms),
     turnReceiptFooter:
       isRecord(raw.turn_receipt) && raw.turn_receipt.footer === true,
     subagents,

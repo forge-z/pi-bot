@@ -135,12 +135,6 @@ async_jobs: {}
 # default, so the tool is not registered. docs/jobs.md has a complete block
 # to copy into $DATA_DIR/config.yaml.
 
-# Eyes on an inbound message that starts a turn. The reaction waits this many
-# milliseconds. A reply that is sent first cancels it, so a fast chat stays
-# quiet. 0 reacts immediately (the previous behavior). Override in
-# $DATA_DIR/config.yaml. There is no environment variable for this.
-reaction_delay_ms: 4000
-
 # Wall clock budget for one interactive turn (a message the user typed), in
 # seconds. When it runs out, the model is told once to hand the remaining work
 # to the configured long-task job and end the turn; from then on every tool

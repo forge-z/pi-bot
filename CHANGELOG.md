@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The eyes (`👀`) reaction on inbound Telegram messages that start a turn, along with the `reaction_delay_ms` config key. The typing indicator now stays active for the entire turn, making the reaction redundant. An existing `reaction_delay_ms` entry in `config.yaml` is ignored, and no other reaction behavior changed.
 - Conversation archive, trash, restore, rename and permanent purge left from the removed web interface, with the 60-second trash sweep, the `actions` ledger replay at startup (nothing has written that table since v0.2.0) and the `TelegramHttp` transport. None had a caller. Old volumes still open: no table or column changed, and a conversation archived through the web interface stays hidden and read-only, but is no longer purged after seven days.
 - Unused internals: the `PendingJobs` disabled state (health always reported `enabled: true`), `DurableTasks.transition()`, the provider-admission gate that no login ever closed, `Runtime.isTurnBusyWithTool`, `readChatgptAuthMode`, `knip.json` (knip is not installed), the orphan `test/mcp-crash-child.ts`, and the export keyword on symbols used only in their own file.
 

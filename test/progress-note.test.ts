@@ -11,7 +11,7 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { deliveryAnswersUpdate } from "../src/reaction-ack.js";
+import { deliveryAnswersUpdate } from "../src/telegram.js";
 import {
   admitProgress,
   PROGRESS_INTERVAL_MS,
@@ -94,6 +94,14 @@ test("progress notes: first is free, then 30s apart, and three ends the task", (
   assert.equal(third.budget.sent, PROGRESS_MAX_NOTES);
   const fourth = admitProgress(third.budget, start + PROGRESS_INTERVAL_MS * 10);
   assert.deepEqual(fourth, { ok: false, reason: "cap" });
+});
+
+test("deliveryAnswersUpdate matches only that update's reply, busy, or clean delivery", () => {
+  assert.equal(deliveryAnswersUpdate(`4:telegram:5:0`, 5), true);
+  assert.equal(deliveryAnswersUpdate(`4:telegram:50:0`, 5), false);
+  assert.equal(deliveryAnswersUpdate(`4:telegram:15:0`, 5), false);
+  assert.equal(deliveryAnswersUpdate("telegram:busy:5:0", 5), true);
+  assert.equal(deliveryAnswersUpdate("telegram:clean:5:1", 5), true);
 });
 
 test("a long task acks before the result and drops notes inside the rate limit", async () => {
