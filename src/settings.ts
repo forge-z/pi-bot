@@ -267,10 +267,12 @@ export class Settings {
         modelId: agent.model?.modelId ?? this.defaults().modelId,
         effort: agent.thinkingLevel,
       });
+      const compaction = this.app.compactionForModel(settings);
       await conversation.configure(
         {
           model: { provider: settings.provider, modelId: settings.modelId },
           thinkingLevel: settings.effort,
+          ...(compaction ? { compaction } : {}),
         },
         context,
       );

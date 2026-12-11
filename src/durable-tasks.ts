@@ -112,7 +112,7 @@ type Execution = {
     | "queueTopicNotice"
     | "flushTelegramPending"
     | "settings"
-  >;
+  > & { compactionForModel?: Runtime["compactionForModel"] };
   config: DurableTaskConfig;
   dir: string;
 };
@@ -931,16 +931,19 @@ export class DurableTasks {
       const conversation = await runtime.conversation(runId);
       const { model, effort } = await this.attemptSettings(task, runtime);
       const slash = model.indexOf("/");
+      const modelRef = {
+        provider: model.slice(0, slash),
+        modelId: model.slice(slash + 1),
+      };
+      const compaction = runtime.compactionForModel?.(modelRef);
       await conversation.configure(
         {
           maxTurns: task.budgetTurns
             ? Math.min(task.budgetTurns, DURABLE_TASK_MAX_TURNS)
             : config.maxTurns,
-          model: {
-            provider: model.slice(0, slash),
-            modelId: model.slice(slash + 1),
-          },
+          model: modelRef,
           thinkingLevel: effort,
+          ...(compaction ? { compaction } : {}),
         },
         context,
       );

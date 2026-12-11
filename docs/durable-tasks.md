@@ -40,6 +40,19 @@ Receipts are stored per conversation from the time this feature is installed. Th
 
 Each native topic (a forum topic) has its own history, model, and effort.
 
+## Context target
+
+The harness compacts a conversation when its size passes `contextWindow - reserveTokens`, and the default `reserveTokens` (16384) is relative to the window: on a large model the conversation grows to hundreds of thousands of tokens before anything is summarized. `context.target_tokens` in `$DATA_DIR/config.yaml` sets an absolute ceiling instead.
+
+```yaml
+context:
+  target_tokens: 100000 # 0 turns the ceiling off
+  keep_recent_tokens: 12000
+  background_tokens: 8192
+```
+
+The bot writes `agent.compaction` per conversation as `reserveTokens = contextWindow - target_tokens`, so generation blocks above `target_tokens`. `keep_recent_tokens` is how much of the conversation stays literal after a summary, and `background_tokens` is the headroom below the target where summarization starts in the background — with the example above it begins around 91808 tokens and blocks at 100000. A model without a known context window keeps the harness defaults. A change applies on the next turn of each conversation; `/compact` still summarizes immediately, and `/new` starts an empty conversation when the subject changes.
+
 ## Chat delivery and progress
 
 Telegram deliveries are HTML. Bold wrapped around inline code does not leave an empty tag. If Telegram answers HTTP 400 because it cannot parse entities, that same delivery is sent once as plain text to the same chat, topic and reply. A 400 that is not a parse error is not resent. Telegram's `description` is redacted before it is logged or stored. `Bearer` and `sk-` tokens are masked by the same redactor that already covers configured secrets, including in the scheduled-run log line.
