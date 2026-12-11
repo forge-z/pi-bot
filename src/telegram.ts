@@ -24,11 +24,9 @@ import {
   TelegramTyping,
   type TelegramTypingOptions,
 } from "./telegram-typing.js";
-import { logDebug, logFailure } from "./log.js";
+import { logFailure } from "./log.js";
 import { turnTelemetry } from "./turn-telemetry.js";
 import { commandTelemetry } from "./telemetry-log.js";
-import { ReactionAck } from "./reaction-ack.js";
-import { loadHarnessConfig } from "./harness-config.js";
 import { MAX_TEXT } from "./limits.js";
 import {
   ConversationBusyError,
@@ -319,11 +317,6 @@ export interface TelegramTransport {
     markup: TelegramReplyMarkup,
   ): Promise<unknown>;
   typing?(chat: string, options?: TelegramTypingOptions): Promise<unknown>;
-  /**
-   * Eyes on a message taken for a turn. Optional so test fakes stay small.
-   * Best-effort: the caller does not await it. A reaction that lands stays.
-   */
-  react?(chat: string, messageId: number): Promise<unknown>;
   send(
     chat: string,
     text: string,
@@ -352,6 +345,26 @@ export class TelegramSendRefused extends Error {
   ) {
     super(`Telegram refused the send (code ${code}).`);
   }
+}
+/**
+ * True when this delivery id is the first reply for that Telegram update:
+ * the turn answer (`<conversation>:telegram:<update>:`), the busy line, or
+ * the clean control reply. Update 5 does not match 15 or 50.
+ */
+export function deliveryAnswersUpdate(deliveryId: string, updateId: number) {
+  if (!Number.isSafeInteger(updateId) || updateId < 0) return false;
+  const token = String(updateId);
+  const markers = [
+    `:telegram:${token}:`,
+    `:telegram:busy:${token}:`,
+    `:telegram:clean:${token}:`,
+  ];
+  return (
+    deliveryId.startsWith(`telegram:${token}:`) ||
+    deliveryId.startsWith(`telegram:busy:${token}:`) ||
+    deliveryId.startsWith(`telegram:clean:${token}:`) ||
+    markers.some((marker) => deliveryId.includes(marker))
+  );
 }
 type DeliverySendOptions = NonNullable<
   Parameters<TelegramTransport["send"]>[2]
@@ -418,7 +431,6 @@ export class Telegram {
   onReload?: (chat: string) => Promise<void>;
   private readonly fetchedGoalTopicUpdates = new Map<number, TelegramUpdate>();
   private credentialBinding: string;
-  private reactions: ReactionAck;
   constructor(
     private app: Runtime,
     private transport: TelegramTransport,
@@ -427,14 +439,8 @@ export class Telegram {
     readonly botUsername?: string,
     private privateDm = false,
     private botId?: number,
-    reactionDelayMs?: number,
   ) {
     this.typing = new TelegramTyping(transport.typing?.bind(transport));
-    this.reactions = new ReactionAck(
-      (chat, messageId) => this.transport.react?.(chat, messageId),
-      reactionDelayMs ?? loadHarnessConfig().reactionDelayMs,
-      (error) => logDebug("setMessageReaction", error),
-    );
     const credential = this.app.store.get<{ value: string }>(
       "SELECT value FROM credentials WHERE provider='telegram:bot'",
     );
@@ -1209,27 +1215,6 @@ export class Telegram {
     );
     return result;
   }
-  /**
-   * Arms eyes for a turn. The reaction waits `reaction_delay_ms` (default 4s)
-   * and is cancelled when this update's first reply is sent. `0` reacts on
-   * the next microtask. Not awaited: a refusal (old message, a chat that
-   * cannot react) is debug noise and must not stall or fail the turn. A
-   * reaction that does land stays afterwards.
-   */
-  private noteReceived(
-    chat: string,
-    updateId: number,
-    message?: TelegramUpdate["message"],
-  ) {
-    const messageId = message?.message_id;
-    if (
-      !this.transport.react ||
-      messageId === undefined ||
-      !Number.isSafeInteger(messageId)
-    )
-      return;
-    this.reactions.arm(chat, messageId, updateId);
-  }
   private async acceptClean(
     owner: TelegramOwner,
     text: string,
@@ -1469,8 +1454,6 @@ export class Telegram {
       )
         reply("Unknown command. Use /help.");
       else {
-        // A turn, not an instant command reply.
-        this.noteReceived(owner.chat, updateId, incoming);
         if (command === "stop") {
           this.app.mcpCalls?.cancelConversation(id);
           void this.app.stopSubagents(id);
@@ -1800,7 +1783,6 @@ export class Telegram {
   }
   async drain() {
     this.closing = true;
-    this.reactions.close();
     this.typing.close();
     await Promise.allSettled([...this.receives.values(), ...this.approvalWork]);
     await this.flushWork;
@@ -2043,12 +2025,8 @@ export class Telegram {
             } else throw error;
           }
         }
-        // Text has left. Cancel pending eyes before any later await, so a timer
-        // due in this same turn cannot react after the reply.
-        if (delivery.text) this.reactions.delivered(delivery.id);
         // The text is already delivered: a failed upload is recorded, never fatal.
         const media = await this.sendMedia(delivery);
-        if (!delivery.text && media) this.reactions.delivered(delivery.id);
         const stored = media ? { sent: result, media } : result;
         const messageId = sentMessageId(stored);
         if (messageId)

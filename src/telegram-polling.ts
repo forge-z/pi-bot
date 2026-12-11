@@ -126,7 +126,6 @@ export class TelegramPolling {
     private api: TelegramApi,
     private config: { users: string[]; chats: string[] },
     private bot: { id: number; username?: string },
-    reactionDelayMs?: number,
   ) {
     this.writeHealth = healthWriter(app.options.dir);
     const signal = this.controller.signal;
@@ -171,16 +170,6 @@ export class TelegramPolling {
             options?.signal
               ? AbortSignal.any([signal, options.signal])
               : signal,
-          ),
-        react: (chat, messageId) =>
-          api.call(
-            "setMessageReaction",
-            {
-              chat_id: chat,
-              message_id: messageId,
-              reaction: [{ type: "emoji", emoji: "👀" }],
-            },
-            signal,
           ),
         send: async (chat, text, options) => {
           try {
@@ -227,7 +216,6 @@ export class TelegramPolling {
       bot.username,
       false,
       bot.id,
-      reactionDelayMs,
     );
   }
   start(onFailure: () => void = () => {}) {
