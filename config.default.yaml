@@ -163,6 +163,14 @@ durable_tasks:
   # Wall clock budget per attempt in milliseconds.
   wall_clock_ms: 900000
 
+context:
+  # Compact to keep per-request context below this target.
+  # reserveTokens = model contextWindow - target_tokens (the harness blocks
+  # generation above contextWindow - reserveTokens). 0 disables the cap.
+  target_tokens: 100000
+  keep_recent_tokens: 12000
+  background_tokens: 8192
+
 # MCP list entries (MCP_CONFIG_FILE / MCP_SERVERS_JSON) without a `mode` are
 # deferred behind tool_search when their tool schemas outside `alwaysLoad`
 # weigh more than this many bytes. 0 turns the rule off. An explicit `mode`

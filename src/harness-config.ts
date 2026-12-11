@@ -79,6 +79,20 @@ const DURABLE_TASK_DEFAULTS: DurableTaskConfig = {
   wallClockMs: 900_000,
 };
 
+export interface ContextConfig {
+  targetTokens: number;
+  keepRecentTokens: number;
+  backgroundTokens: number;
+}
+
+const CONTEXT_MIN_TARGET_TOKENS = 16_384;
+
+const CONTEXT_DEFAULTS: ContextConfig = {
+  targetTokens: 100_000,
+  keepRecentTokens: 12_000,
+  backgroundTokens: 8_192,
+};
+
 export interface HarnessConfig {
   mcpServers: Record<string, ServerTools>;
   asyncJobs: unknown[];
@@ -111,6 +125,12 @@ export interface HarnessConfig {
    */
   interactiveTurnBudgetMs: number;
   durableTasks: DurableTaskConfig;
+  /**
+   * `context`: per-request context target for automatic compaction. Read at
+   * startup; invalid fields log once and keep their default. `targetTokens: 0`
+   * disables the cap.
+   */
+  context: ContextConfig;
   /**
    * `mcp_defer_above_bytes`: an MCP server with no `mode` whose hideable tool
    * schemas weigh more than this is deferred. 0 turns the rule off. Invalid or
@@ -213,6 +233,7 @@ const EMPTY: HarnessConfig = {
   whatsappAgent: WHATSAPP_AGENT_DEFAULTS,
   interactiveTurnBudgetMs: DEFAULT_INTERACTIVE_BUDGET_MS,
   durableTasks: DURABLE_TASK_DEFAULTS,
+  context: CONTEXT_DEFAULTS,
   mcpDeferAboveBytes: MCP_DEFER_ABOVE_BYTES,
 };
 const globCache = new Map<string, RegExp | null>();
@@ -568,8 +589,58 @@ function configFrom(
       raw.interactive_turn_budget_seconds,
     ),
     durableTasks: durableTasksFrom(raw.durable_tasks),
+    context: contextFrom(raw.context),
     mcpDeferAboveBytes: mcpDeferAboveBytesFrom(raw.mcp_defer_above_bytes),
   };
+}
+
+/**
+ * `context`: `target_tokens` is 0 or an integer >= 16384; `keep_recent_tokens`
+ * and `background_tokens` are integers >= 0; `keep_recent_tokens` must not
+ * exceed an active `target_tokens`. Invalid fields log once and keep their
+ * default.
+ */
+function contextFrom(value: unknown): ContextConfig {
+  if (value === undefined || value === null) return CONTEXT_DEFAULTS;
+  if (!isRecord(value)) {
+    console.error("Pi-Agent: context is invalid. Using the default.");
+    return CONTEXT_DEFAULTS;
+  }
+  const invalid = (field: string) =>
+    console.error(`Pi-Agent: context.${field} is invalid. Using the default.`);
+  let targetTokens = CONTEXT_DEFAULTS.targetTokens;
+  if (value.target_tokens !== undefined) {
+    const n = value.target_tokens;
+    if (
+      typeof n === "number" &&
+      Number.isSafeInteger(n) &&
+      (n === 0 || n >= CONTEXT_MIN_TARGET_TOKENS)
+    )
+      targetTokens = n;
+    else invalid("target_tokens");
+  }
+  const nonNegative = (field: string, fallback: number) => {
+    const n = value[field];
+    if (n === undefined) return fallback;
+    if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) return n;
+    invalid(field);
+    return fallback;
+  };
+  let keepRecentTokens = nonNegative(
+    "keep_recent_tokens",
+    CONTEXT_DEFAULTS.keepRecentTokens,
+  );
+  const backgroundTokens = nonNegative(
+    "background_tokens",
+    CONTEXT_DEFAULTS.backgroundTokens,
+  );
+  if (targetTokens > 0 && keepRecentTokens > targetTokens) {
+    console.error(
+      "Pi-Agent: context.keep_recent_tokens exceeds target_tokens. Using the default.",
+    );
+    keepRecentTokens = CONTEXT_DEFAULTS.keepRecentTokens;
+  }
+  return { targetTokens, keepRecentTokens, backgroundTokens };
 }
 
 /** `mcp_defer_above_bytes`: a whole number of bytes, 0 for off. Invalid is logged and keeps the default. */

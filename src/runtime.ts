@@ -60,6 +60,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
+  AgentDoc,
   Harness,
   createRegistry,
   defineExtension,
@@ -69,9 +70,12 @@ import {
   GenerationTask,
   LiveDoc,
   UsageDoc,
+  type CompactionPolicy,
   type CompactionResult,
+  type CompactionSettings,
   type ConversationId,
   type Cursor,
+  type ModelRef,
   type ToolExecutionApi,
   type Registry,
   type Submission,
@@ -170,6 +174,7 @@ import {
   DURABLE_TASK_MAX_TURNS,
   executorDecidesApproval,
   loadHarnessConfig,
+  type ContextConfig,
 } from "./harness-config.js";
 import { LoopGuard, scheduledApprovalRefusal } from "./guards.js";
 import {
@@ -609,6 +614,8 @@ export class Runtime {
   private readonly turnBudgetMs: number;
   /** `mcp_defer_above_bytes`, read once at startup like the turn budget. */
   private readonly mcpDeferAboveBytes: number;
+  /** `context`: per-request context target for automatic compaction, read once at startup. */
+  private readonly contextConfig: ContextConfig;
   /** The registered long-task job dispatch tool, when this run has one. */
   private readonly longJobTool: string | undefined;
 
@@ -845,6 +852,7 @@ export class Runtime {
     const config = loadHarnessConfig(env);
     this.turnBudgetMs = config.interactiveTurnBudgetMs;
     this.mcpDeferAboveBytes = config.mcpDeferAboveBytes;
+    this.contextConfig = config.context;
     this.longJobTool = longTaskToolName(env) || undefined;
     this.pendingJobs = new PendingJobs(this, env);
     this.store = options.store ?? new Store(options.dir);
@@ -2461,6 +2469,7 @@ export class Runtime {
       ? this.store.authorizationVersion(telegramOwner, anchor ?? "")
       : undefined;
     const defaults = this.settings.defaults();
+    const compaction = this.compactionForModel(defaults);
     const conversation = await this.harness.createConversation(
       {
         ownership: { kind: "ownerless" },
@@ -2470,6 +2479,7 @@ export class Runtime {
             modelId: defaults.modelId,
           },
           thinkingLevel: defaults.effort,
+          ...(compaction ? { compaction } : {}),
         },
       },
       context,
@@ -2516,6 +2526,55 @@ export class Runtime {
       }
     });
     return id;
+  }
+  compactionForModel(model: ModelRef): CompactionPolicy | undefined {
+    const { targetTokens, keepRecentTokens, backgroundTokens } =
+      this.contextConfig;
+    if (targetTokens <= 0) return undefined;
+    const contextWindow = this.models.getModel(
+      model.provider,
+      model.modelId,
+    )?.contextWindow;
+    if (
+      typeof contextWindow !== "number" ||
+      !Number.isFinite(contextWindow) ||
+      contextWindow <= 0
+    )
+      return undefined;
+    return {
+      enabled: true,
+      reserveTokens: Math.max(0, Math.floor(contextWindow) - targetTokens),
+      keepRecentTokens,
+      backgroundTokens,
+    };
+  }
+  private resolveActiveModel(
+    model: ModelRef | undefined,
+  ): ModelRef | undefined {
+    if (model) return model;
+    try {
+      return this.settings.defaults();
+    } catch {
+      return undefined;
+    }
+  }
+  private async syncConversationCompaction(
+    conversation: Awaited<ReturnType<Runtime["conversation"]>>,
+  ) {
+    if (this.contextConfig.targetTokens <= 0) return;
+    const current = await conversation.agent(context);
+    if (current.compaction?.enabled === false) return;
+    const active = this.resolveActiveModel(current.model);
+    const desired = active ? this.compactionForModel(active) : undefined;
+    if (!desired || sameCompaction(current.compaction, desired)) return;
+    await conversation.commit(async (tx) => {
+      const agent = await tx.doc(AgentDoc, conversation.id);
+      if (agent.compaction?.enabled === false) return;
+      const model = this.resolveActiveModel(agent.model);
+      const next = model ? this.compactionForModel(model) : undefined;
+      if (!next || sameCompaction(agent.compaction, next)) return;
+      agent.compaction = next;
+    }, context);
   }
   async conversation(id: string) {
     this.assertConversationAvailable(id);
@@ -2800,6 +2859,7 @@ export class Runtime {
   async resumeParked(conversationId: string) {
     this.harness.resume();
     const conversation = await this.conversation(conversationId);
+    await this.syncConversationCompaction(conversation);
     try {
       await conversation.submit({ type: "continue" }, context);
       return [{ id: conversationId, kind: "continue" }];
@@ -3017,6 +3077,7 @@ export class Runtime {
     // it with ConversationIdle instead of starting a run no task claims. Chat also
     // passes steer=true (from admit), so the source marks this path, not the flag.
     const steerOnly = steer === true && source === DURABLE_TASK_STEER_SOURCE;
+    await this.syncConversationCompaction(conversation);
     const submission = await conversation.submit(
       steerOnly
         ? { type: "input", content, requestId, whenBusy, whenIdle: "reject" }
@@ -4158,6 +4219,20 @@ export class Runtime {
 /** The dispatch may have started a job; the poller delivers, so the model must not retry. */
 const JOB_RUNNING =
   "The job has started and is still running. The result will arrive automatically in this topic. You do not need to repeat the request.";
+
+function sameCompaction(
+  current: CompactionSettings | undefined,
+  next: CompactionPolicy,
+) {
+  return (
+    current !== undefined &&
+    current.enabled === next.enabled &&
+    current.reserveTokens === next.reserveTokens &&
+    current.keepRecentTokens === next.keepRecentTokens &&
+    current.backgroundTokens === next.backgroundTokens &&
+    current.modelOverrides === undefined
+  );
+}
 const REGISTERED_JOB_NOTE =
   "Registered async job: the result is delivered in this chat when it finishes. Do not poll in a loop and do not promise a separate return.";
 const UNTRACKED_TASK_NOTE =
