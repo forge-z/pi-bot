@@ -269,6 +269,7 @@ test("the system prompt has no per-turn clock section", async () => {
       "policy",
       "progress",
       "long-task",
+      "transcript_recall",
       "operator-skills",
     ]);
   } finally {
