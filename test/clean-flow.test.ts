@@ -24,7 +24,7 @@ import {
 } from "../src/telegram-controls.js";
 import { decideMcp, queueMcpApprovals } from "../src/telegram-approvals.js";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { probePng } from "../src/vision.js";
+import { greyJpeg } from "./synthetic-jpeg.js";
 import { hash } from "../src/store.js";
 import { telegramConversationRoute } from "../src/task-telegram.js";
 import {
@@ -143,7 +143,7 @@ async function fixture(bootstrap: { modelId?: string; effort?: string } = {}) {
       {
         downloadFile: async (fileId: string) => {
           downloads.push(fileId);
-          return { data: new Uint8Array(Buffer.from(probePng(), "base64")) };
+          return { data: greyJpeg(1280, 960) };
         },
         sendMedia: async (chat, item, opts) => {
           if (mediaFails) throw new Error("upload refused");

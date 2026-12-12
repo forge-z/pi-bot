@@ -8,7 +8,10 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
   fauxProvider,
+  fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { bindChannelChat, flushChannelDeliveries } from "../src/channel.js";
+import { acceptWhatsAppMessage } from "../src/whatsapp-inbound.js";
 import { secretRedactor } from "../src/config.js";
 import { Runtime } from "../src/runtime.js";
 import { runNotified } from "../src/task-telegram.js";
@@ -51,7 +54,9 @@ function executorOk(value: unknown) {
   };
 }
 
-async function open() {
+const jid = "15551234567@s.whatsapp.net";
+
+async function open(phoneGateway: "telegram" | "whatsapp" = "telegram") {
   const dir = await mkdtemp(join(tmpdir(), "pi-job-notify-"));
   const faux = fauxProvider();
   const models = createModels();
@@ -67,33 +72,38 @@ async function open() {
   const app = await Runtime.open({
     dir,
     models,
+    phoneGateway,
     env: { ASYNC_JOB_MANIFESTS: JSON.stringify([MANIFEST]) },
     gateway,
     redact: secretRedactor({}),
   });
   const id = await app.create("Tópico do job");
-  app.store.run(
-    "INSERT INTO credentials VALUES ('telegram:bot',?)",
-    JSON.stringify({ token: "123456:fake-local-only", botId: 123456 }),
-  );
-  app.store.run(
-    "INSERT INTO telegram_topic_conversations VALUES (?,?)",
-    id,
-    THREAD,
-  );
-  app.store.run("INSERT INTO telegram VALUES (?,?,?)", "42", id, "42");
-  app.store.run("INSERT INTO telegram_grants VALUES (?,?,?)", "42", "42", id);
-  app.store.run(
-    "INSERT INTO meta VALUES (?,?)",
-    "telegram:connection",
-    JSON.stringify({
-      enabled: true,
-      bot: { id: 123456 },
-      userId: "42",
-      chatId: "42",
-      conversationId: id,
-    }),
-  );
+  if (phoneGateway === "whatsapp")
+    bindChannelChat(app.store, "whatsapp", jid, id);
+  else {
+    app.store.run(
+      "INSERT INTO credentials VALUES ('telegram:bot',?)",
+      JSON.stringify({ token: "123456:fake-local-only", botId: 123456 }),
+    );
+    app.store.run(
+      "INSERT INTO telegram_topic_conversations VALUES (?,?)",
+      id,
+      THREAD,
+    );
+    app.store.run("INSERT INTO telegram VALUES (?,?,?)", "42", id, "42");
+    app.store.run("INSERT INTO telegram_grants VALUES (?,?,?)", "42", "42", id);
+    app.store.run(
+      "INSERT INTO meta VALUES (?,?)",
+      "telegram:connection",
+      JSON.stringify({
+        enabled: true,
+        bot: { id: 123456 },
+        userId: "42",
+        chatId: "42",
+        conversationId: id,
+      }),
+    );
+  }
   const sent: Array<{ chat: string; text: string; thread?: number }> = [];
   const transport = {
     send: async (
@@ -129,6 +139,17 @@ async function open() {
           break;
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
+      if (phoneGateway === "whatsapp")
+        await flushChannelDeliveries(app.store, {
+          id: "whatsapp",
+          async sendText(chat, text) {
+            sent.push({ chat, text: text.trim() });
+            return { messageId: String(sent.length) };
+          },
+          async sendMedia() {
+            return {};
+          },
+        });
     },
     async close() {
       await tasks.close();
@@ -203,6 +224,124 @@ test("a user-dispatched job completion is delivered to the originating chat and 
     assert.match(logged, /notify=yes/);
   } finally {
     console.log = log;
+    await f.close();
+  }
+});
+
+for (const notified of [false, true]) {
+  test(
+    notified
+      ? "a WhatsApp job does not repeat an answer already sent via notify"
+      : "user WhatsApp job posts its final answer once",
+    async (t) => {
+      const f = await open("whatsapp");
+      const answer = "job-finished";
+      // Reproduce a job that called notify before an upgrade. New user jobs
+      // hide that tool. Restore the real rule before the final answer settles.
+      const legacy = notified
+        ? t.mock.method(f.app.pendingJobs, "userDispatched", () => false)
+        : undefined;
+      f.faux.setResponses([
+        async () => {
+          register(f.app, f.id, "cj-user-1", "check");
+          return fauxAssistantMessage("started");
+        },
+        ...(notified
+          ? [
+              fauxAssistantMessage(
+                [fauxToolCall("notify", { text: answer }, { id: "prior" })],
+                { stopReason: "toolUse" },
+              ),
+            ]
+          : []),
+        async () => {
+          legacy?.mock.restore();
+          return fauxAssistantMessage(answer);
+        },
+      ]);
+      try {
+        await acceptWhatsAppMessage(f.app, {
+          channel: "whatsapp",
+          chatId: jid,
+          senderId: jid,
+          messageId: "1",
+          text: "please run",
+        });
+        await f.settle();
+        assert.deepEqual(f.sent, [{ chat: jid, text: "started" }]);
+        assert.equal(
+          f.app.store.get<{ origin_source: string }>(
+            "SELECT origin_source FROM pending_jobs",
+          )?.origin_source,
+          "whatsapp",
+        );
+        await f.app.pendingJobs.tick();
+        await f.settle();
+        assert.equal(
+          f.app.store.get<{ status: string }>(
+            "SELECT status FROM requests WHERE source='job'",
+          )?.status,
+          "done",
+        );
+        const completion = f.sent.filter((row) => row.text === answer);
+        assert.equal(completion.length, 1);
+        assert.equal(completion[0]!.chat, jid);
+        if (notified)
+          assert.ok(
+            f.app.store.get(
+              "SELECT 1 FROM deliveries WHERE id LIKE '%:notify:prior:%'",
+            ),
+          );
+      } finally {
+        await f.close();
+      }
+    },
+  );
+}
+
+test("a cron job targeting WhatsApp stays silent without notify", async () => {
+  const f = await open("whatsapp");
+  f.faux.setResponses([
+    async () => {
+      register(f.app, f.id, "mail-1", "check");
+      return fauxAssistantMessage("started");
+    },
+    fauxAssistantMessage("job-finished"),
+  ]);
+  try {
+    const task = await f.tasks.create(
+      {
+        title: "Email",
+        prompt: "Check email",
+        kind: "cron",
+        schedule: "* * * * *",
+        timezone: "UTC",
+        conversationId: f.id,
+      },
+      "wa:create:1",
+      { source: "whatsapp", conversationId: f.id, requestId: "wa:1" },
+    );
+    assert.equal(task.destinationChat, jid);
+    f.time = epoch + 60_000;
+    await f.tasks.tick();
+    await f.settle();
+    assert.equal(
+      f.app.store.get<{ origin_source: string }>(
+        "SELECT origin_source FROM pending_jobs",
+      )?.origin_source,
+      "task",
+    );
+    await f.app.pendingJobs.tick();
+    await f.settle();
+    assert.equal(
+      f.app.store.get<{ status: string }>(
+        "SELECT status FROM requests WHERE source='job'",
+      )?.status,
+      "done",
+    );
+    assert.deepEqual(f.sent, []);
+    assert.equal(f.app.store.all("SELECT 1 FROM deliveries").length, 0);
+  } finally {
     await f.close();
   }
 });

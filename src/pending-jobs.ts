@@ -2390,6 +2390,7 @@ export class PendingJobs {
     const origin = this.deliveryOrigin(requestId);
     return (
       origin === "telegram" ||
+      origin === "whatsapp" ||
       origin === "web" ||
       !!origin?.startsWith(DURABLE_TASK_ORIGIN)
     );
