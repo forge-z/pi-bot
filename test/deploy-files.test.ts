@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { parse } from "yaml";
@@ -80,4 +81,16 @@ test(".agents/skills/search/SKILL.md links to the search skill", () => {
   assert.equal(lstatSync(link).isSymbolicLink(), true);
   assert.equal(statSync(link).isFile(), true);
   assert.equal(readFileSync(link, "utf8"), read("skills/search/SKILL.md"));
+});
+
+test("deploy diagnostics recognize placeholders without printing values", () => {
+  const mask = read("scripts/diagnose-tg-deploy.sh").match(
+    /^mask_env\(\) \{[^]*?^\}/m,
+  );
+  assert.ok(mask);
+  const result = execFileSync("bash", ["-c", mask[0] + "\nmask_env"], {
+    input: "A=replace_with_example\nB=REPLACE_WITH_EXAMPLE\nC=\nD=sample\n",
+    encoding: "utf8",
+  });
+  assert.equal(result, "A=PLACEHOLDER\nB=PLACEHOLDER\nC=VAZIO\nD=definido\n");
 });

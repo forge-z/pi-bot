@@ -241,7 +241,8 @@ test("WhatsApp boot starts the scheduler and delivers notify to the chat", async
         title: "Lembrete",
         prompt: "Avise o chat",
         kind: "cron",
-        schedule: "* * * * *",
+        // Force the first occurrence below and keep the second well outside the test.
+        schedule: `0 ${(new Date().getUTCHours() + 12) % 24} * * *`,
         timezone: "UTC",
         conversationId,
       },
@@ -299,6 +300,10 @@ test("WhatsApp boot starts the scheduler and delivers notify to the chat", async
     assert.ok(
       seen.task.nextRun !== null && seen.task.nextRun > due,
       `nextRun did not advance: ${JSON.stringify({ seen, sent: sockets[0]!.sent, logs })}`,
+    );
+    assert.ok(
+      seen.task.nextRun > deadline,
+      "only one occurrence is due during this test",
     );
     assert.equal(seen.run?.scheduled, 1);
     assert.equal(

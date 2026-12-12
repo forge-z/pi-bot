@@ -15,7 +15,7 @@ mask_env() {
       key=$1
       val=substr($0, length(key)+2)
       if (val == "") status="VAZIO"
-      else if (val ~ /^replace_with/i) status="PLACEHOLDER"
+      else if (tolower(val) ~ /^replace_with/) status="PLACEHOLDER"
       else status="definido"
       print key "=" status
     }

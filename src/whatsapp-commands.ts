@@ -438,9 +438,7 @@ async function runCommand(
   }
   if (name === "crons") {
     app.commands.authorize(conversationId, access);
-    const tasks = app.tasks
-      .list()
-      .filter((task) => task.conversationId === conversationId);
+    const tasks = app.tasks.list(conversationId);
     if (!tasks.length) {
       reply(app, message, conversationId, "No schedules in this chat.");
       return;

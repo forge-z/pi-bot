@@ -70,7 +70,7 @@ export interface PromptSize {
   /** Each tool of the prompt with its serialized size. */
   toolList: { name: string; bytes: number }[];
 }
-export interface ToolEntry {
+interface ToolEntry {
   name: string;
   bytes: number;
   calls: number;

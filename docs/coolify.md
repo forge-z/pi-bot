@@ -87,7 +87,7 @@ The Dockerfile only accepts the optional non-secret build argument `SOURCE_COMMI
 
 ## 3. Commit SHA in `/status`
 
-Coolify injects `SOURCE_COMMIT` at runtime, and `docker-compose.yml` also forwards `SOURCE_COMMIT` as an optional build argument (used by `npm run compose:up` to record the commit in `dist/build-info.json`). Without it at build time, the build still succeeds and `/status` and `npm run diagnose` read `SOURCE_COMMIT` (or `GIT_COMMIT`, `COMMIT_SHA`, `COOLIFY_COMMIT`, `COOLIFY_SOURCE_COMMIT`, or `git rev-parse HEAD` where `.git` exists) at runtime. No **Available during build** setting is needed in Coolify.
+Coolify injects `SOURCE_COMMIT` at runtime, and `docker-compose.yml` also forwards `SOURCE_COMMIT` as an optional build argument (used by `npm run compose:up` to record the commit in `dist/build-info.json`). Without it at build time, the build still succeeds and `/status` and `npm run diagnose` read `SOURCE_COMMIT` at runtime. The additional sources `GIT_COMMIT`, `COMMIT_SHA`, `COOLIFY_COMMIT`, `COOLIFY_SOURCE_COMMIT`, and `git rev-parse HEAD` apply during a source build or when running from TypeScript. No **Available during build** setting is needed in Coolify.
 
 ## 4. Volume and persistence
 

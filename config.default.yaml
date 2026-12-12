@@ -158,9 +158,9 @@ durable_tasks:
   wall_clock_ms: 900000
 
 context:
-  # Compact to keep per-request context below this target.
-  # reserveTokens = model contextWindow - target_tokens (the harness blocks
-  # generation above contextWindow - reserveTokens). 0 disables the cap.
+  # Target for automatic compaction. Restart to apply changes.
+  # reserveTokens = max(0, contextWindow - target_tokens).
+  # 0 restores the harness defaults on each conversation's next turn.
   target_tokens: 100000
   keep_recent_tokens: 12000
   background_tokens: 8192
@@ -253,9 +253,9 @@ memory:
   consolidation:
     # The nightly digest rides this flag and uses the same curator model.
     enabled: false
-  # The cheapest configured curator model is gpt-6-luna on the OpenAI provider.
+  # Optional override for curation and the nightly job.
   # curator_model:
-  #   provider: openai
+  #   provider: your-configured-provider
   #   model_id: your-configured-model-id
 
 # Subagents (docs/subagents.md). When enabled, the model may call the

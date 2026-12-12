@@ -42,7 +42,7 @@ Each native topic (a forum topic) has its own history, model, and effort.
 
 ## Context target
 
-The harness compacts a conversation when its size passes `contextWindow - reserveTokens`, and the default `reserveTokens` (16384) is relative to the window: on a large model the conversation grows to hundreds of thousands of tokens before anything is summarized. `context.target_tokens` in `$DATA_DIR/config.yaml` sets an absolute ceiling instead.
+The harness compacts a conversation when its size passes `contextWindow - reserveTokens`, and the default `reserveTokens` (16384) is relative to the window: on a large model the conversation grows to hundreds of thousands of tokens before anything is summarized. `context.target_tokens` in `$DATA_DIR/config.yaml` sets a target for automatic compaction.
 
 ```yaml
 context:
@@ -51,7 +51,9 @@ context:
   background_tokens: 8192
 ```
 
-The bot writes `agent.compaction` per conversation as `reserveTokens = contextWindow - target_tokens`, so generation blocks above `target_tokens`. `keep_recent_tokens` is how much of the conversation stays literal after a summary, and `background_tokens` is the headroom below the target where summarization starts in the background — with the example above it begins around 91808 tokens and blocks at 100000. A model without a known context window keeps the harness defaults. A change applies on the next turn of each conversation; `/compact` still summarizes immediately, and `/new` starts an empty conversation when the subject changes.
+The bot sets `reserveTokens = max(0, contextWindow - target_tokens)` per conversation. With the example above and a window of at least 100000 tokens, the harness can start a background summary above 91808 tokens. Above 100000 tokens it waits for compaction before generating a reply if it can split the history. The harness uses `keep_recent_tokens` to choose which recent messages to keep verbatim. A single large input can still exceed the target.
+
+Restart the gateway after editing the file. On the next turn of each conversation, a zero target or an unknown context window restores the harness defaults. Use `/compact` for an immediate summary or `/new` to start an empty conversation.
 
 ## Chat delivery and progress
 

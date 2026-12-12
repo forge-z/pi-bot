@@ -4,7 +4,7 @@ Validation updated on 2026-12-10 (original container smoke on 2026-10-22), in an
 
 ## Automated checks
 
-- `npm ci` with the committed lockfile; Pi durable/AI/chord are pinned to 1.9.0 (aligned with [packages/durable](https://github.com/earendil-works/pi/tree/v1.9.0/packages/durable) on Pi `v1.9.0`).
+- `npm ci` with the committed lockfile; Pi durable/AI/chord were pinned to 1.9.0 (aligned with [packages/durable](https://github.com/earendil-works/pi/tree/v1.9.0/packages/durable) on Pi `v1.9.0`).
 - Internal `defineTool` handlers return model text via `output`, not `content`, per pi-durable 1.2+.
 - `npm run check`, `npm run lint`, `npm run build`, `npm run format:check` and `git diff --check` pass.
 - `npm test`: **1422 passed, 0 failed**, with `--test-concurrency=4`.
@@ -21,7 +21,7 @@ The retained tests exercise durable admission, recovery, task occurrences, conve
 - Approval/denial, expiration, wrong user/topic/message, replay, concurrent opposite clicks, a second pause, restart before decision, crash after the durable decision claim, direct-resume bypass prevention and `/stop` isolation. All card parts and the original message receipt are required. Sensitive/oversized inputs cannot be approved. Private BROWSER tickets are removed before returning a result to the model.
 - Busy/unavailable/capacity/failed/legacy malformed Executor outcomes fail closed. Uncertain outcomes remain blocked until explicit owner verification through `/resume`, which records a declaration and never repeats the action.
 - Custom environment key names, MCP token files and escaped credential values are redacted. Startup/polling failures and shutdown during setup are exercised without a bot connection.
-- Real automatic compaction in the installed harness, driven by a faux provider and sufficient history. The summary uses the active conversation model and effort, original durable entries remain and another topic stays isolated. Production does not override upstream compaction thresholds.
+- Real automatic compaction in the installed harness, driven by a faux provider and sufficient history. The summary uses the active conversation model and effort, original durable entries remain and another topic stays isolated. For current production thresholds see [Context target](durable-tasks.md#context-target).
 
 ## Container and architecture
 
@@ -43,6 +43,6 @@ The immutable source route uses a compatibility `web_telegram` enum internally; 
 
 ## Runtime notes
 
-- The harness is Pi 1.9.0 (`pi-ai`, `pi-durable`, and `chord`), and `durable.sqlite` runs on SQLite schema 3. Conversations stay in `durable.sqlite`. The process is headless, so a turn runs without a Continue, Fork, or Cancel prompt. Deferred MCP search matches a tool whose parameters only name a model through a local `$ref`. The OpenAI, Azure, and Codex catalogs include GPT-6.2 Astra and GPT-6.2 Sol. `/thinking` does not offer `off` for those models. A conversation keeps the model it already saved.
+- The harness in this verification was Pi 1.9.0 (`pi-ai`, `pi-durable`, and `chord`), and `durable.sqlite` runs on SQLite schema 3. Conversations stay in `durable.sqlite`. The process is headless, so a turn runs without a Continue, Fork, or Cancel prompt. Deferred MCP search matches a tool whose parameters only name a model through a local `$ref`. The OpenAI, Azure, and Codex catalogs include GPT-6.2 Astra and GPT-6.2 Sol. `/thinking` does not offer `off` for those models. A conversation keeps the model it already saved.
 - Chat history, credentials, and the ledger are only as private as the volume and the host.
 - The assistant has no shell, file, patch, or browser of its own. MCP results are untrusted data.

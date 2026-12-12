@@ -7,8 +7,8 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 COPY scripts/write-build-info.mjs ./scripts/
 # Optional. docker-compose.yml passes it; write-build-info.mjs stores it in
-# dist/build-info.json. Without it src/app-info.ts reads SOURCE_COMMIT /
-# COOLIFY_COMMIT at runtime.
+# dist/build-info.json. Without it src/app-info.ts reads SOURCE_COMMIT
+# at runtime.
 ARG SOURCE_COMMIT
 RUN npm run build
 

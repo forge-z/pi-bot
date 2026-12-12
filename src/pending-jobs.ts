@@ -31,7 +31,7 @@ import { suppressProactive } from "./proactivity.js";
 
 const DURABLE_TASK_ORIGIN = "durable-task:";
 
-/** HH:MM:SS in TZ, or America/Sao_Paulo when TZ is missing or not a real zone. */
+/** HH:MM:SS in TZ, or UTC when TZ is missing or not a real zone. */
 export function formatTickClock(
   at: number,
   env: Record<string, string | undefined>,

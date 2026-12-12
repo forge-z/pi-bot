@@ -11,7 +11,6 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { deliveryAnswersUpdate } from "../src/telegram.js";
 import {
   admitProgress,
   PROGRESS_INTERVAL_MS,
@@ -95,6 +94,27 @@ test("progress notes: first is free, then 30s apart, and three ends the task", (
   const fourth = admitProgress(third.budget, start + PROGRESS_INTERVAL_MS * 10);
   assert.deepEqual(fourth, { ok: false, reason: "cap" });
 });
+
+/**
+ * True when this delivery id is the first reply for that Telegram update:
+ * the turn answer (`<conversation>:telegram:<update>:`), the busy line, or
+ * the clean control reply. Update 5 does not match 15 or 50.
+ */
+function deliveryAnswersUpdate(deliveryId: string, updateId: number) {
+  if (!Number.isSafeInteger(updateId) || updateId < 0) return false;
+  const token = String(updateId);
+  const markers = [
+    `:telegram:${token}:`,
+    `:telegram:busy:${token}:`,
+    `:telegram:clean:${token}:`,
+  ];
+  return (
+    deliveryId.startsWith(`telegram:${token}:`) ||
+    deliveryId.startsWith(`telegram:busy:${token}:`) ||
+    deliveryId.startsWith(`telegram:clean:${token}:`) ||
+    markers.some((marker) => deliveryId.includes(marker))
+  );
+}
 
 test("deliveryAnswersUpdate matches only that update's reply, busy, or clean delivery", () => {
   assert.equal(deliveryAnswersUpdate(`4:telegram:5:0`, 5), true);
