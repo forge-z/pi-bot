@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A message, scheduled prompt or job result that arrives while a turn is aborting now waits for the abort to finish. Previously it could stay queued until the next message.
+- `tasks_edit` rolls back changes to the schedule and its instructions if the delivery change fails.
+- Cancelling a tool call before it writes prevents `tasks_create` from saving a schedule and `send_attachment` from queuing a file.
 - WhatsApp pairing and reconnects now use the current WhatsApp Web version from Baileys 7.2.0 when available, with a five-second fallback and a visible hint if the server responds with 405 before a QR or connection opens.
 - A queued durable task survives a restart. Startup interrupts only running tasks; a queued task stays queued, is due again at startup, and the next scheduler tick runs it. Before, every restart moved queued tasks to `interrupted`, so a task created before a deploy never ran.
 - A durable task attempt that ends without an answer (turn or wall-clock budget, any other failure, or the startup scan) now writes an artifact: a header saying the run did not finish, the reason and the elapsed time, then the text the run wrote. `show` no longer prints only the metadata of a failed task.

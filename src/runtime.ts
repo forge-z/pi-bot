@@ -1338,12 +1338,13 @@ export class Runtime {
                 }),
               }),
               replay: "safe",
-              execute: async (args, api) => {
+              execute: async (args, api, callContext) => {
                 const origin = await app!.humanInputOrigin(api);
                 const task = await app!.tasks.create(
                   { ...args, conversationId: String(api.conversationId) },
                   `chat:${api.conversationId}:${api.taskId}`,
                   origin,
+                  callContext.abortSignal,
                 );
                 return {
                   output: [{ type: "text", text: JSON.stringify(task) }],
@@ -1386,7 +1387,8 @@ export class Runtime {
                 ),
               }),
               replay: "safe",
-              execute: async (args, api) => {
+              execute: async (args, api, callContext) => {
+                callContext.abortSignal?.throwIfAborted();
                 const conversationId = String(api.conversationId);
                 // A scheduled run delivers text only, so promising a file here would lie.
                 if (app!.tasks.inFlight(conversationId))
@@ -1660,15 +1662,18 @@ export class Runtime {
                     ([, value]) => value !== undefined,
                   ),
                 );
-                if (Object.keys(patch).length) app!.tasks.edit(taskId, patch);
-                const task = delivery
-                  ? app!.tasks.update(taskId, {
-                      delivery: delivery === "origin" ? "web_telegram" : "none",
-                    })
-                  : app!.requireConversationTask(
-                      taskId,
-                      String(api.conversationId),
-                    );
+                const task = app!.store.savepoint("tasks_edit", () => {
+                  if (Object.keys(patch).length) app!.tasks.edit(taskId, patch);
+                  return delivery
+                    ? app!.tasks.update(taskId, {
+                        delivery:
+                          delivery === "origin" ? "web_telegram" : "none",
+                      })
+                    : app!.requireConversationTask(
+                        taskId,
+                        String(api.conversationId),
+                      );
+                });
                 return {
                   output: [{ type: "text", text: JSON.stringify(task) }],
                 };
@@ -3094,6 +3099,40 @@ export class Runtime {
         : { type: "input", content, requestId, whenBusy },
       context,
     );
+    // Pi withdraws the inbox at the start of abort. An input queued after
+    // that point has no next boundary, even if abort finished before we read.
+    for (;;) {
+      const recovery = await conversation.commit(async (tx) => {
+        if ((await tx.submission(submission.id))?.status !== "queued") return;
+        const { run, runFailure } = await tx.doc(LiveDoc, conversation.id);
+        if (run) {
+          if (!(await tx.task(run.taskId))?.abortRequested) return;
+          if (!steerOnly) return { waitFor: run.taskId };
+        } else if (runFailure && runFailure.reason !== "aborted") {
+          // Preserve Pi's queue policy for model errors and other failures.
+          return;
+        }
+        // Don't leave a refused input in the inbox for the next arrival.
+        if (steerOnly)
+          return { withdraw: new ConversationIdle(conversation.id) };
+        try {
+          this.assertConversationAvailable(conversationId);
+          authorize?.();
+        } catch (error) {
+          return { withdraw: error };
+        }
+        // Check and resume atomically. A concurrent arrival may already have
+        // placed this input. Reusing its requestId alone would only look it up.
+        await conversation.admit(tx, { type: "continue" });
+      }, context);
+      if (!recovery) break;
+      if (recovery.waitFor === undefined) {
+        if ((await submission.abort(context)) === "aborted")
+          throw recovery.withdraw;
+        break;
+      }
+      await this.harness.waitForTask(recovery.waitFor, context);
+    }
     if (!this.activeTurnStarts.has(conversationId)) {
       this.activeTurnStarts.set(conversationId, this.now());
       this.activeTurnSources.set(conversationId, source);

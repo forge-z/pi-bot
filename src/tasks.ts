@@ -547,8 +547,10 @@ export class Tasks {
     input: unknown,
     creationKey?: string,
     origin?: TaskOrigin,
+    signal?: AbortSignal,
   ): Promise<Task> {
     return this.serialize(async () => {
+      signal?.throwIfAborted();
       if (!input || typeof input !== "object" || Array.isArray(input))
         throw new TaskError("Invalid task");
       const data = input as Record<string, unknown>;
@@ -657,6 +659,7 @@ export class Tasks {
           );
         conversationId = await this.runtime.create(title);
       }
+      signal?.throwIfAborted();
       const destination = this.destination(delivery, conversationId, origin);
       const id = randomUUID();
       if (this.runtime.store.conversationDeleted(conversationId))
