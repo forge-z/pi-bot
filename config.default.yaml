@@ -248,6 +248,11 @@ skills:
 transcript_recall:
   enabled: true
 
+# js tool: sandboxed QuickJS for exact counting and arithmetic over pasted data.
+# No network, files or state between calls. Restart after changing this block.
+virtual_js:
+  enabled: true
+
 # Long-term memory: local Markdown files under $DATA_DIR/memory (MEMORY.md,
 # PROFILE.md, daily notes, and the nightly consolidation and digest). No
 # embeddings and no external service. On by default; set enabled: false to turn
