@@ -10,11 +10,11 @@ import { withTextModelFallback } from "./text-model-fallback.js";
 import {
   attachmentMedia,
   describeMedia,
-  imageVerdict,
   mediaFromText,
   outboundMedia,
   type OutboundMedia,
 } from "./outbound.js";
+import { fitAttachments, fitImagesExtension } from "./images.js";
 import { deterministicFailure, PendingJobs } from "./pending-jobs.js";
 import { redactSecretPatterns } from "./config.js";
 import { configuredModelProviderIds } from "./native-providers.js";
@@ -1022,6 +1022,7 @@ export class Runtime {
       const harnessConfig = loadHarnessConfig(env);
       const webKeys = resolveWebKeys(env, readWebKeys(app.store.db));
       const registry = (app.registry = createRegistry());
+      registry.install(fitImagesExtension);
       registry.install(
         defineExtension({
           name: "personal-assistant",
@@ -2259,18 +2260,7 @@ export class Runtime {
                         text: describeMedia(media),
                       };
                     }
-                    if (item.type === "image") {
-                      // A provider refuses an unsupported image with 400, and the part then
-                      // fails every later turn; refuse it before it enters the history.
-                      const verdict = imageVerdict(item.data, item.mimeType);
-                      if (!verdict.ok)
-                        return {
-                          type: "text" as const,
-                          text: `[image ignored: ${verdict.reason}]`,
-                        };
-                      return item;
-                    }
-                    return item.type === "text"
+                    return item.type === "text" || item.type === "image"
                       ? item
                       : { type: "text" as const, text: JSON.stringify(item) };
                   });
@@ -3007,6 +2997,18 @@ export class Runtime {
       await this.drainDeferredOutcomes(conversationId, conversation);
       this.assertConversationAvailable(conversationId);
     }
+    // Telegram and both WhatsApp gateways share this entry point. Fit only
+    // the model input, keeping the textual request and its dedupe key intact.
+    let attachments;
+    if (images?.length) {
+      const { provider, modelId } =
+        await this.settings.conversation(conversationId);
+      attachments = await fitAttachments(
+        images,
+        this.models.getModel(provider, modelId),
+      );
+      this.assertConversationAvailable(conversationId);
+    }
     authorize?.();
     const configured = this.store.get<{ value: string }>(
       "SELECT value FROM meta WHERE key='telegram:connection'",
@@ -3076,8 +3078,8 @@ export class Runtime {
     // run, the delivery note and recent chat lines) is frozen onto this message
     // so the next request replays it unchanged instead of rewriting the system prompt.
     const suffix = this.promptSuffix(source, conversationId, requestId);
-    const content: UserInput = images?.length
-      ? [{ type: "text", text }, ...images, { type: "text", text: suffix }]
+    const content: UserInput = attachments
+      ? [{ type: "text", text }, ...attachments, { type: "text", text: suffix }]
       : `${text}\n\n${suffix}`;
     const isCommand =
       text.trimStart().startsWith("/") && !text.trimStart().startsWith("//");
@@ -3856,10 +3858,14 @@ export class Runtime {
     this.subagentParents.set(conversationId, parent);
     return parent;
   }
-  /** What a new subagent selects: MCP, and tool_search while it is installed. */
+  /** Child conversations select MCP, image fitting and optional tool search. */
   childExtensions() {
     const snapshot = this.registry.snapshot();
-    return ["mcp-direct", toolSearchExtension.name].flatMap((name) => {
+    return [
+      "mcp-direct",
+      fitImagesExtension.name,
+      toolSearchExtension.name,
+    ].flatMap((name) => {
       const extension = snapshot.extension(name);
       return extension ? [extension] : [];
     });

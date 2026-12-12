@@ -11,7 +11,7 @@ import {
   type InboundMessage,
 } from "./channel.js";
 import { resolveFunctions } from "./functions.js";
-import { imageVerdict } from "./outbound.js";
+import { fitAttachments } from "./images.js";
 import { mcpUncertainNeedsNotice, type McpCall } from "./mcp-calls.js";
 import { acceptMcpOauthPaste, vaultFromStore } from "./mcp-oauth.js";
 import { isRetryableError, type Runtime } from "./runtime.js";
@@ -93,36 +93,36 @@ async function turnText(
   let images: ImageContent[] | undefined;
   if (message.image) {
     const bytes = Buffer.from(message.image.data, "base64").byteLength;
-    const verdict =
-      bytes > MAX_IMAGE_BYTES
-        ? { ok: false as const, reason: "image exceeds the 5 MB limit" }
-        : imageVerdict(message.image.data, message.image.mimeType);
     const choice = await app.settings.conversation(conversationId);
     // `native` sends the picture. `text` always describes. `auto` sends it only
     // when the chat model reads images, same as Telegram.
     const native =
       functions.imageMode === "native" ||
       (functions.imageMode === "auto" && chatSeesImages(app, choice));
-    if (!verdict.ok)
-      text = `${originHeader("image", { origin: "image", error: verdict.reason })}\n${text}`;
+    const image: ImageContent = {
+      type: "image",
+      data: message.image.data,
+      mimeType: message.image.mimeType,
+    };
+    if (bytes > MAX_IMAGE_BYTES)
+      text = `${originHeader("image", { origin: "image", error: "image exceeds the 5 MB limit" })}\n${text}`;
     else if (native) {
-      images = [
-        {
-          type: "image",
-          data: message.image.data,
-          mimeType: message.image.mimeType,
-        },
-      ];
+      images = [image];
       text = `${originHeader("image", { origin: "image", model: `${choice.provider}/${choice.modelId}` })}\n${text}`;
     } else if (functions.vision) {
-      try {
-        const description = await describeImage(
-          functions.vision,
-          message.image,
-        );
-        text = `${originHeader("image: automatic description", { origin: "image", model: functions.vision.modelId })}\n${text}\n${description}`;
-      } catch {
-        text = `${originHeader("image", { origin: "image", error: "could not describe" })}\n${text}`;
+      const [part] = await fitAttachments(
+        [image],
+        app.models.getModel(choice.provider, choice.modelId),
+      );
+      if (part.type === "text")
+        text = `${originHeader("image", { origin: "image", error: part.text })}\n${text}`;
+      else {
+        try {
+          const description = await describeImage(functions.vision, part);
+          text = `${originHeader("image: automatic description", { origin: "image", model: functions.vision.modelId })}\n${text}\n${description}`;
+        } catch {
+          text = `${originHeader("image", { origin: "image", error: "could not describe" })}\n${text}`;
+        }
       }
     } else
       text = `${originHeader("image", { origin: "image", error: "no model reads images (set VISION_MODEL)" })}\n${text}`;

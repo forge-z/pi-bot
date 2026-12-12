@@ -10,6 +10,7 @@ import {
   fauxAssistantMessage,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import { probePng } from "../src/vision.js";
 import { Runtime } from "../src/runtime.js";
 import { McpGateway } from "../src/mcp.js";
 import { McpCalls } from "../src/mcp-calls.js";
@@ -380,7 +381,7 @@ test("Foto com legenda e audio transcript durante turno viram steer com o conte√
     // Envia foto com legenda como steer
     const fakeImage: ImageContent = {
       type: "image",
-      data: "aGVsbG8=",
+      data: probePng(),
       mimeType: "image/png",
     };
     await f.app.submit(

@@ -56,7 +56,8 @@ import {
   OFFICE_DOCUMENT_TOO_LARGE,
   PDF_DOCUMENT_TOO_LARGE,
 } from "./document-extract.js";
-import { imageVerdict, type OutboundMedia } from "./outbound.js";
+import type { OutboundMedia } from "./outbound.js";
+import { fitAttachments } from "./images.js";
 import {
   CommandError,
   chatSeesImages,
@@ -1560,8 +1561,16 @@ export class Telegram {
         return {
           text: `${originHeader("image", { origin: "image", error: loaded.error })}\n${caption}`,
         };
+      const [part] = await fitAttachments(
+        loaded,
+        this.app.models.getModel(choice.provider, choice.modelId),
+      );
+      if (part.type === "text")
+        return {
+          text: `${originHeader("image", { origin: "image", error: part.text })}\n${caption}`,
+        };
       try {
-        const description = await describeImage(vision, loaded[0]);
+        const description = await describeImage(vision, part);
         return {
           text: `${originHeader("image: automatic description", { origin: "image", model: vision.modelId })}\n${caption}\n${description}`,
         };
@@ -1691,10 +1700,6 @@ export class Telegram {
       if (data.byteLength > MAX_IMAGE_BYTES)
         return { error: "image exceeds the 5 MB limit" };
       const base64 = Buffer.from(data).toString("base64");
-      // A provider refuses an unusable image and the part then fails every later turn;
-      // the chat hears why instead of the conversation getting poisoned.
-      const verdict = imageVerdict(base64, image.mimeType);
-      if (!verdict.ok) return { error: `image is unusable: ${verdict.reason}` };
       return [{ type: "image", data: base64, mimeType: image.mimeType }];
     } catch {
       return { error: "image download failed" };
