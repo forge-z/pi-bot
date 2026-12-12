@@ -12,8 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-const START = join(process.cwd(), "scripts/instabox/start-job.sh");
-const RUN = join(process.cwd(), "scripts/instabox/run-job.sh");
+const START = join(process.cwd(), "scripts/sandbox/start-job.sh");
+const RUN = join(process.cwd(), "scripts/sandbox/run-job.sh");
 
 const GH = `#!/bin/sh
 if [ "$1" = "repo" ] && [ "$2" = "clone" ]; then
@@ -47,7 +47,7 @@ exit 0
 `;
 
 async function sandbox() {
-  const root = await mkdtemp(join(tmpdir(), "instabox-job-"));
+  const root = await mkdtemp(join(tmpdir(), "sandbox-job-"));
   const home = join(root, "home");
   const bin = join(root, "bin");
   await mkdir(home);
@@ -419,7 +419,7 @@ const readOnlyRequests = [
 ];
 
 for (const { name, suffix, writes, flag, marker } of readOnlyRequests) {
-  test("shared Instabox refuses " + name + " before running code", async () => {
+  test("shared sandbox refuses " + name + " before running code", async () => {
     const box = await sandbox();
     const jobId = "cj-rejected-" + suffix;
     const jobDir = join(box.home, "jobs", jobId);
@@ -473,7 +473,7 @@ test("os trechos node -e do run-job aceitam o primeiro argumento como caminho", 
     if (code.includes("process.stdout.write"))
       assert.match(code, /process\.argv\[1\]/);
   }
-  const dir = await mkdtemp(join(tmpdir(), "instabox-snippet-"));
+  const dir = await mkdtemp(join(tmpdir(), "sandbox-snippet-"));
   try {
     const statusPath = join(dir, "status.json");
     const logPath = join(dir, "agent.log");

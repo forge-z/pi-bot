@@ -49,7 +49,7 @@ Steve Jobs closed the 2010 iPad event with "there's an app for that" ([CBS](http
 | [Firecrawl](https://www.firecrawl.dev) | crawl a whole site and extract it as clean text                                                                                                    |
 | [Fish Audio](https://fish.audio)       | speech synthesis the assistant can call ([MCP](https://docs.fish.audio/overview/mcp))                                                              |
 | [GitHub](https://github.com)           | repositories, issues and pull requests ([official MCP](https://github.com/github/github-mcp-server))                                               |
-| [Instabox](https://instabox.sh)        | a Linux sandbox as a tool: real shell, browser and persistent disk — run code, build and publish artifacts                                         |
+| [Sandbox](jobs.md#sandbox-code-tasks)  | run code, build and publish artifacts on an external VM through an MCP exec tool                                                                   |
 | [Parallel](https://parallel.ai)        | web search, page extraction, and research. Hosted MCP `https://mcp.parallel.ai/mcp` ([docs](https://docs.parallel.ai/integrations/mcp/quickstart)) |
 | [TinyFish](https://www.tinyfish.ai)    | web search and page fetch                                                                                                                          |
 
