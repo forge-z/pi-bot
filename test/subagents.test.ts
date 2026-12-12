@@ -295,6 +295,7 @@ test("one delegation returns only the child's final text, with a read-only tool 
         "sandbox_code_task",
         "conversation_usage",
         "read_skill",
+        "js",
       ])
         assert.equal(names.includes(absent), false, absent);
       assert.equal(names.includes(SEARCH), true);

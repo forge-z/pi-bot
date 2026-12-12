@@ -108,6 +108,7 @@ export interface HarnessConfig {
   /** Configured specialists for `subagent` and the sandbox code task. */
   roles?: Record<string, RoleConfig>;
   transcriptRecall: { enabled: boolean };
+  virtualJS: { enabled: boolean };
   memory: MemoryConfig;
   /** `whatsapp.attachment_urls`: hosts the bot may download an MCP attachment from. */
   whatsappAttachmentUrls: AttachmentUrlPolicy;
@@ -223,6 +224,7 @@ const EMPTY: HarnessConfig = {
   turnReceiptFooter: false,
   subagents: SUBAGENT_DEFAULTS,
   transcriptRecall: { enabled: true },
+  virtualJS: { enabled: true },
   memory: { enabled: true },
   whatsappAttachmentUrls: ATTACHMENT_URL_DEFAULTS,
   whatsappAgent: WHATSAPP_AGENT_DEFAULTS,
@@ -578,6 +580,9 @@ function configFrom(
       enabled:
         !isRecord(raw.transcript_recall) ||
         raw.transcript_recall.enabled !== false,
+    },
+    virtualJS: {
+      enabled: !isRecord(raw.virtual_js) || raw.virtual_js.enabled !== false,
     },
     memory,
     whatsappAttachmentUrls: attachmentUrlsFrom(
