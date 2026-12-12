@@ -1866,6 +1866,22 @@ test("inFlight tells a run apart from an idle conversation", async () => {
   }
 });
 
+test("listing one conversation's schedules keeps order and excludes other chats", async () => {
+  const f = await fixture();
+  try {
+    const first = await f.tasks.create(cron);
+    const other = await f.tasks.create(cron);
+    const last = await f.tasks.create({
+      ...cron,
+      conversationId: first.conversationId,
+    });
+    assert.deepEqual(f.tasks.list(first.conversationId), [first, last]);
+    assert.deepEqual(f.tasks.list(), [first, other, last]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("a stale in-flight run times out once and alerts the destination", async () => {
   const f = await fixture();
   const prev = process.env.TASK_RUN_TIMEOUT_MIN;

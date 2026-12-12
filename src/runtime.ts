@@ -1242,12 +1242,7 @@ export class Runtime {
                   {
                     type: "text",
                     text: JSON.stringify(
-                      app!.tasks
-                        .list()
-                        .filter(
-                          (task) =>
-                            task.conversationId === String(api.conversationId),
-                        ),
+                      app!.tasks.list(String(api.conversationId)),
                     ),
                   },
                 ],
@@ -1730,9 +1725,6 @@ export class Runtime {
           hooks: [
             hook(GenerationTask, {
               beforeRequest: async (request, api, ctx) => {
-                turnTelemetry.prompt(String(api.conversationId), () =>
-                  measurePrompt(request.messages, app!.mcpStatus, mcpToolName),
-                );
                 const live = await api.snapshot(
                   LiveDoc,
                   api.conversationId,
@@ -1763,38 +1755,23 @@ export class Runtime {
                   )
                     ? app!.memory.withContext(messages ?? request.messages)
                     : undefined;
-                if (memory || messages) {
-                  const base = memory ?? messages;
-                  // The interactive budget note rides one request only, when the
-                  // wall clock ran out; refusals carry the same message after it.
-                  const note = app!.turnBudgetNote(String(api.conversationId));
-                  if (note)
-                    return {
-                      messages: [
-                        ...(base ?? request.messages),
-                        {
-                          role: "system" as const,
-                          content: note,
-                          timestamp: app!.now(),
-                        },
-                      ],
-                    };
-                  return {
-                    messages: memory ?? messages!,
-                  };
-                }
+                const base = memory ?? messages ?? request.messages;
+                // The interactive budget note rides one request only.
                 const note = app!.turnBudgetNote(String(api.conversationId));
-                if (note)
-                  return {
-                    messages: [
-                      ...request.messages,
+                const sent = note
+                  ? [
+                      ...base,
                       {
                         role: "system" as const,
                         content: note,
                         timestamp: app!.now(),
                       },
-                    ],
-                  };
+                    ]
+                  : base;
+                turnTelemetry.prompt(String(api.conversationId), () =>
+                  measurePrompt(sent, app!.mcpStatus, mcpToolName),
+                );
+                if (sent !== request.messages) return { messages: sent };
               },
             }),
           ],
@@ -2590,19 +2567,19 @@ export class Runtime {
   private async syncConversationCompaction(
     conversation: Awaited<ReturnType<Runtime["conversation"]>>,
   ) {
-    if (this.contextConfig.targetTokens <= 0) return;
     const current = await conversation.agent(context);
     if (current.compaction?.enabled === false) return;
     const active = this.resolveActiveModel(current.model);
     const desired = active ? this.compactionForModel(active) : undefined;
-    if (!desired || sameCompaction(current.compaction, desired)) return;
+    if (sameCompaction(current.compaction, desired)) return;
     await conversation.commit(async (tx) => {
       const agent = await tx.doc(AgentDoc, conversation.id);
       if (agent.compaction?.enabled === false) return;
       const model = this.resolveActiveModel(agent.model);
       const next = model ? this.compactionForModel(model) : undefined;
-      if (!next || sameCompaction(agent.compaction, next)) return;
-      agent.compaction = next;
+      if (sameCompaction(agent.compaction, next)) return;
+      if (next) agent.compaction = next;
+      else delete agent.compaction;
     }, context);
   }
   async conversation(id: string) {
@@ -3135,9 +3112,8 @@ export class Runtime {
   }
   /**
    * One short note in the originating chat, before the turn ends. The same
-   * delivery list as the final reply, under a prefix that is not that reply,
-   * so the eyes reaction still waits for the answer. A scheduled or system
-   * turn is refused and nothing is queued.
+   * delivery list as the final reply, under its own prefix. A scheduled
+   * or system turn is refused and nothing is queued.
    */
   private postProgress(conversationId: string, callId: string, text: string) {
     const note = text.replace(/\s+/g, " ").trim();
@@ -4251,8 +4227,9 @@ const JOB_RUNNING =
 
 function sameCompaction(
   current: CompactionSettings | undefined,
-  next: CompactionPolicy,
+  next: CompactionPolicy | undefined,
 ) {
+  if (!next) return current === undefined;
   return (
     current !== undefined &&
     current.enabled === next.enabled &&

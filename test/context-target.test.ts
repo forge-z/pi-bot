@@ -292,6 +292,35 @@ test("existing conversation without compaction receives it on the next turn", as
   });
 });
 
+test("turning off the target clears a saved cap on the next turn after restart", async (t) => {
+  const dir = await tempDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { models } = makeModels([{ id: "m-400k", contextWindow: 400_000 }]);
+  const path = join(dir, "config.yaml");
+  const options = {
+    dir,
+    models,
+    modelId: "m-400k",
+    env: { CONFIG_FILE: path },
+    gateway: { catalog: async () => [] },
+  };
+  const first = await Runtime.open(options);
+  const id = await first.create("existing");
+  await first.close();
+
+  await writeFile(path, "context: { target_tokens: 0 }\n");
+  const app = await Runtime.open(options);
+  t.after(() => app.close());
+  const conversation = await app.conversation(id);
+  assert.equal(
+    (await conversation.agent(context)).compaction?.reserveTokens,
+    300_000,
+  );
+  await app.submit(id, "uncapped", "hello");
+  await conversation.waitForIdle(context);
+  assert.equal((await conversation.agent(context)).compaction, undefined);
+});
+
 test("switching the conversation model recalculates reserveTokens", async (t) => {
   const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -299,6 +328,7 @@ test("switching the conversation model recalculates reserveTokens", async (t) =>
     { id: "m-400k", contextWindow: 400_000 },
     { id: "m-200k", contextWindow: 200_000 },
     { id: "m-64k", contextWindow: 64_000 },
+    { id: "unknown", contextWindow: 0 },
   ]);
   const app = await Runtime.open({
     dir,
@@ -340,6 +370,13 @@ test("switching the conversation model recalculates reserveTokens", async (t) =>
     keepRecentTokens: 12_000,
     backgroundTokens: 8_192,
   });
+
+  await app.settings.saveConversation(id, {
+    provider: "faux",
+    modelId: "unknown",
+    effort: "high",
+  });
+  assert.equal((await conversation.agent(context)).compaction, undefined);
 });
 
 test("durable task budget summary disables agent.compaction during summary and restores it afterwards", async (t) => {

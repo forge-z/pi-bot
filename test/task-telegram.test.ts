@@ -851,6 +851,24 @@ test(
   },
 );
 
+test("a timeout alert points to the schedule command in chat", async (t) => {
+  const f = await fixture();
+  try {
+    t.mock.method(f.app, "submit", async () => {});
+    await f.tasks.runNow(f.task.id);
+    f.tasks.setEnabled(f.task.id, false);
+    f.time = epoch + 31 * 60_000;
+    await f.tasks.tick();
+    await f.engine().flush();
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0]!.text, /did not finish in time/);
+    assert.match(f.sent[0]!.text, /\/crons/);
+    assert.doesNotMatch(f.sent[0]!.text, /web panel/i);
+  } finally {
+    await f.close();
+  }
+});
+
 test("admission failure sends a generic deduplicated notification without leaking the error", async () => {
   const f = await fixture();
   try {
@@ -862,6 +880,8 @@ test("admission failure sends a generic deduplicated notification without leakin
     await f.engine().flush();
     assert.equal(f.sent.length, 1);
     assert.match(f.sent[0]!.text, /could not start/);
+    assert.match(f.sent[0]!.text, /\/crons/);
+    assert.doesNotMatch(f.sent[0]!.text, /web panel/i);
     assert.doesNotMatch(f.sent[0]!.text, /private-secret-sentinel/);
     await f.reopen();
     await f.tasks.tick();

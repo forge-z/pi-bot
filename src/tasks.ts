@@ -510,12 +510,15 @@ export class Tasks {
         ${invalidate("destinationChat=NEW.chat AND destinationUser=NEW.user AND destinationMessageThreadId=NEW.messageThreadId")} END;
     `);
   }
-  list(): Task[] {
+  list(conversationId?: string): Task[] {
     // Goal rows are not ordinary schedules: they surface only through /goal list
     // and /goal cancel, never through the generic task APIs or /crons.
     return this.runtime.store
       .all<TaskRow>(
-        "SELECT * FROM tasks WHERE deleted=0 AND kind!='goal' ORDER BY rowid",
+        `SELECT * FROM tasks WHERE deleted=0 AND kind!='goal'
+         AND (? IS NULL OR conversationId=?) ORDER BY rowid`,
+        conversationId ?? null,
+        conversationId ?? null,
       )
       .map(publicTask);
   }
@@ -639,8 +642,10 @@ export class Tasks {
           : data.kind === "goal"
             ? goalCreationNext(schedule, this.clock())
             : nextCron(schedule, timezone, this.clock());
-      if (this.list().length >= 100)
-        throw new TaskError("Limit of 100 tasks reached");
+      const count = this.runtime.store.get<{ total: number }>(
+        "SELECT COUNT(*) AS total FROM tasks WHERE deleted=0 AND kind!='goal'",
+      )!;
+      if (count.total >= 100) throw new TaskError("Limit of 100 tasks reached");
       let conversationId: string;
       if (data.conversationId !== undefined) {
         conversationId = text(data.conversationId, "Conversation", 100);
@@ -1115,7 +1120,7 @@ export class Tasks {
           store,
           run.conversationId,
           run.requestId,
-          `The scheduled task did not finish in time (${summary}). See /crons or the web panel.`,
+          `The scheduled task did not finish in time. ${summary} See /crons.`,
         );
       }
     }
@@ -1502,7 +1507,7 @@ export class Tasks {
                 store,
                 run.conversationId,
                 run.requestId,
-                "The task could not start. Check your connection and the task state in /crons on Telegram or the origin channel's web panel.",
+                "The task could not start. Check your connection and the task state in /crons.",
               );
             store.run(
               "UPDATE task_runs SET state='failed',error=? WHERE id=?",

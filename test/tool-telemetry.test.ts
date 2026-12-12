@@ -309,6 +309,18 @@ test("a real turn records the bytes of the tool results the model received", asy
     const record = JSON.parse(
       lines[0].slice(TURN_TELEMETRY_LINE.length + 1),
     ) as TurnRecord;
+    const actual = measurePrompt(received, [], mcpToolName);
+    assert.deepEqual(record.tools, {
+      count: actual.toolCount,
+      bytes: actual.toolBytes,
+      tokens: actual.toolTokens,
+    });
+    assert.deepEqual(record.systemPrompt, {
+      bytes: actual.systemBytes,
+      tokens: actual.systemTokens,
+    });
+    for (const hidden of ["notify", "goal_reached"])
+      assert.ok(!record.toolList.some((tool) => tool.name === hidden));
     // What the model got back per tool, without the harness's own notes.
     const seen = new Map<string, number>();
     for (const message of received) {

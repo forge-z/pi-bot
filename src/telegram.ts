@@ -346,26 +346,6 @@ export class TelegramSendRefused extends Error {
     super(`Telegram refused the send (code ${code}).`);
   }
 }
-/**
- * True when this delivery id is the first reply for that Telegram update:
- * the turn answer (`<conversation>:telegram:<update>:`), the busy line, or
- * the clean control reply. Update 5 does not match 15 or 50.
- */
-export function deliveryAnswersUpdate(deliveryId: string, updateId: number) {
-  if (!Number.isSafeInteger(updateId) || updateId < 0) return false;
-  const token = String(updateId);
-  const markers = [
-    `:telegram:${token}:`,
-    `:telegram:busy:${token}:`,
-    `:telegram:clean:${token}:`,
-  ];
-  return (
-    deliveryId.startsWith(`telegram:${token}:`) ||
-    deliveryId.startsWith(`telegram:busy:${token}:`) ||
-    deliveryId.startsWith(`telegram:clean:${token}:`) ||
-    markers.some((marker) => deliveryId.includes(marker))
-  );
-}
 type DeliverySendOptions = NonNullable<
   Parameters<TelegramTransport["send"]>[2]
 >;

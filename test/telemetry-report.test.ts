@@ -308,6 +308,17 @@ test("internal turns do not affect duration or MCP percentiles and are counted a
   assert.equal(stats.internal, 3);
 });
 
+test("context per request includes cache writes without adding output", () => {
+  const stats = summarizeTurns([
+    turnRecord({
+      usage: { ...usage(100, 20, 40), cacheWrite: 60 },
+      requests: 2,
+    }),
+  ]);
+  assert.deepEqual(stats.contextPerRequest, { samples: 1, p50: 100, p95: 100 });
+  assert.deepEqual(stats.input, { samples: 1, p50: 100, p95: 100 });
+});
+
 test("context per request is input plus cacheRead divided by requests", () => {
   const stats = summarizeTurns([
     turnRecord({ usage: usage(100, 20, 21), requests: 2 }),

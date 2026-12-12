@@ -171,7 +171,10 @@ export function summarizeTurns(records: TurnRecord[]): TurnStats {
     if (!record.usage || !(record.requests > 0)) return [];
     return [
       Math.round(
-        (record.usage.input + record.usage.cacheRead) / record.requests,
+        (record.usage.input +
+          record.usage.cacheRead +
+          record.usage.cacheWrite) /
+          record.requests,
       ),
     ];
   });
