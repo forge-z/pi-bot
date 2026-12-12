@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `sandbox_code_task` guide shows how to configure any VM with an MCP exec tool. Install the runner scripts from `scripts/sandbox/`. Existing configurations still work.
 - Chat attachments and tool images now fit the conversation model’s limits before entering history. Unreadable images leave a note so the turn can continue.
 - `@earendil-works/pi-durable`, `@earendil-works/pi-ai` and `@earendil-works/chord` moved from 1.9.1 to 1.10.0: GPT-6.3 Astra in the `openai` and `openai-codex` catalogs, and the system prompt's `model` section follows a model switch. The `pi.tool` task is version 5; checkpoints written by 1.10 are not read by 1.9.x, so a rollback should happen with no tool call in flight. No API used by the bot changed.
 - `@earendil-works/pi-durable`, `@earendil-works/pi-ai` and `@earendil-works/chord` moved from 1.9.0 to 1.9.1. The patch names the active model in a `model` section of the system prompt, counts tool results, cache warmups, compactions and branch summaries in the exported session header, and stops Pi from hanging on exit, `/reload` or disabling an MCP server when a stdio launcher leaves a process holding its output open — the case of an MCP server started through a wrapper. No API change; the suite passes unchanged.

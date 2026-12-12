@@ -2869,9 +2869,8 @@ function notFoundText(message: string) {
 }
 
 /**
- * Missing status.json comes back as a completed Executor call whose
- * `execution.error` wraps Instabox 404 / not_found. The wrapper status is
- * "completed", so the 404 has to be read from the nested error.
+ * A completed Executor call can still report a missing status.json.
+ * Look for the provider's 404 / not_found in `execution.error`.
  */
 function isNotFoundError(error: unknown, depth = 0): boolean {
   if (error == null || depth > 6) return false;
@@ -3010,7 +3009,7 @@ export function classifyExecutorCall(result: unknown): ExecutorCall {
   return { kind: "success", value: programPayload(result) };
 }
 
-/** Non-zero exit from `machines.exec` means the launcher did not stay running. */
+/** A non-zero VM exec exit code means the launcher did not stay running. */
 export function commandExitCode(value: unknown): number | undefined {
   const record = asRecord(value) ?? asRecord(tryParseJson(value));
   if (!record) return undefined;

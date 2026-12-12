@@ -184,12 +184,12 @@ function clip(value: string) {
  * - This file: the card states the grant, the stored approval carries it, the
  *   payload (`request.json` on the machine) carries it, and the job prompt is
  *   built from it. An incoherent grant is refused before any card exists.
- * - `scripts/instabox/run-job.sh`, once installed on the machine: the runner opens
+ * - `scripts/sandbox/run-job.sh`, once installed on the machine: the runner opens
  *   a pull request only when `allow.pr` is true. It still pushes the job branch
  *   whenever the job commits, which is why push cannot be withheld.
  * - Nothing here: the agent runs with the machine's GitHub credentials, so a push,
  *   pull request or comment made by the agent itself is stopped only by the prompt
- *   below. Executor sees one `machines.exec` call and knows no scopes.
+ *   below. Executor sees one VM exec call and knows no scopes.
  */
 interface WriteScopes {
   push: boolean;

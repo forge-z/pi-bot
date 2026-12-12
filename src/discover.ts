@@ -171,9 +171,8 @@ function renderValue(value: unknown, vars: Env): unknown {
 }
 
 /**
- * A tool call as the Executor sandbox sees it. `tools.instabox.machines.exec` is a
- * property of the `tools` proxy, not an MCP tool name. A hyphenated segment uses a
- * string key. The same expression is what job reads send.
+ * Executor resolves the configured path on its `tools` proxy for both VM exec
+ * calls and job reads. A hyphenated segment uses a string key.
  */
 export function sandboxCall(tool: string, args: unknown) {
   const parts = String(tool ?? "")

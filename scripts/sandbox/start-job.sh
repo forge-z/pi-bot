@@ -55,7 +55,7 @@ if [ -z "$RUNNER" ] || [ ! -f "$RUNNER" ]; then
   exit 1
 fi
 
-# New session and ignored SIGHUP: when machines.exec ends it must not kill the runner.
+# New session and ignored SIGHUP: keep the runner alive after VM exec returns.
 nohup setsid bash "$RUNNER" "$JOB_ID" >/dev/null 2>&1 </dev/null &
 
 echo "{\"jobId\":\"$JOB_ID\",\"state\":\"PENDING\"}"
