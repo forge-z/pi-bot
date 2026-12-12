@@ -1598,6 +1598,10 @@ export class Runtime {
                   throw new Error(
                     "A scheduled run is in progress and cannot start another run.",
                   );
+                // Same gate as tasks_edit: a person asked in this chat, and the
+                // schedule belongs to this conversation.
+                await app!.humanInputOrigin(api);
+                app!.requireConversationTask(args.taskId, conversationId);
                 const run = await app!.tasks.runNow(
                   args.taskId,
                   `chat:${conversationId}:${api.taskId}`,

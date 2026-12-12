@@ -528,6 +528,97 @@ test("the model fires a saved schedule now via tasks_run_now, marked manual", as
   }
 });
 
+test("tasks_run_now refuses a schedule that belongs to another conversation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-chat-task-run-owner-"));
+  const faux = fauxProvider();
+  let taskId = "";
+  let refusal = "";
+  let callbackError: unknown;
+  faux.setResponses([
+    fauxAssistantMessage(
+      {
+        type: "toolCall",
+        id: "create",
+        name: "tasks_create",
+        arguments: { ...daily },
+      },
+      { stopReason: "toolUse" },
+    ),
+    async (transcript) => {
+      try {
+        const result = transcript.messages
+          .filter((message) => message.role === "toolResult")
+          .at(-1);
+        assert.ok(result && result.role === "toolResult");
+        const first = result.content[0];
+        assert.ok(first && first.type === "text");
+        taskId = JSON.parse(first.text).id;
+      } catch (error) {
+        callbackError = error;
+      }
+      return fauxAssistantMessage("Agenda criada.");
+    },
+    // Another conversation knows the id and asks to fire it.
+    async () =>
+      fauxAssistantMessage(
+        {
+          type: "toolCall",
+          id: "foreign-run",
+          name: "tasks_run_now",
+          arguments: { taskId },
+        },
+        { stopReason: "toolUse" },
+      ),
+    async (transcript) => {
+      try {
+        // Before the fix this reply was consumed by the owner's manual run instead.
+        const result = transcript.messages.find(
+          (message) =>
+            message.role === "toolResult" &&
+            message.toolCallId === "foreign-run",
+        );
+        const first =
+          result?.role === "toolResult" ? result.content[0] : undefined;
+        if (first?.type === "text") refusal = first.text;
+      } catch (error) {
+        callbackError = error;
+      }
+      return fauxAssistantMessage("Essa agenda não é desta conversa.");
+    },
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const app = await Runtime.open({ dir, gateway, models });
+  try {
+    const owner = await app.create();
+    bindChat(app, owner);
+    await app.submit(
+      owner,
+      "owner-seed",
+      "Crie o resumo diário",
+      "telegram",
+      "42",
+    );
+    await (await app.conversation(owner)).waitForIdle(context);
+    const other = await app.create();
+    await app.submit(
+      other,
+      "foreign",
+      "Rode aquela agenda agora",
+      "telegram",
+      "42",
+    );
+    await (await app.conversation(other)).waitForIdle(context);
+    if (callbackError) throw callbackError;
+    assert.ok(taskId, "the schedule was created in the owner conversation");
+    assert.equal(app.tasks.runs(taskId).length, 0, "nothing ran");
+    assert.match(refusal, /Task not found/);
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a run in progress refuses tasks_run_now: no recursion", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-task-recursion-"));
   const faux = fauxProvider();

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `tasks_run_now` now checks, like `tasks_edit`, that a person asked in this chat and that the schedule belongs to this conversation. Before, a conversation that knew another conversation's schedule id could fire it.
 - Removed scheduled-task prechecks. `tasks_create` no longer accepts a `precheck` argv; legacy rows keep the database column but never execute it, and the first scheduled occurrence logs once per task that the precheck was ignored.
 - Executor OAuth refresh keeps the stored access and refresh tokens when `GET /mcp/whoami` cannot be reached or returns HTTP 5xx. Only HTTP 401/403 or a different scoped connection/organization invalidates the credential.
 - MCP OAuth discovery refuses resource metadata, issuer, authorization, token, and registration URLs whose host is a private, loopback, link-local, CGNAT, ULA, or metadata IP, including hostnames that resolve to one.
