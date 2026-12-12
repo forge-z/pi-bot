@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename } from "node:path";
+import { createTranscriptRecall } from "./transcript-recall.js";
 import { Memory } from "./memory.js";
 import {
   memoryConsolidationModel,
@@ -1022,6 +1023,9 @@ export class Runtime {
       const harnessConfig = loadHarnessConfig(env);
       const webKeys = resolveWebKeys(env, readWebKeys(app.store.db));
       const registry = (app.registry = createRegistry());
+      const recall = harnessConfig.transcriptRecall.enabled
+        ? createTranscriptRecall((id) => app!.conversation(String(id)))
+        : undefined;
       registry.install(fitImagesExtension);
       registry.install(
         defineExtension({
@@ -1047,6 +1051,7 @@ export class Runtime {
               () => sandboxTaskSteer(app!.options.env ?? process.env),
               { tag: false },
             ),
+            ...(recall?.sections ?? []),
             section(
               "operator-skills",
               () => (operatorSkillPrompt ? operatorSkillPrompt : undefined),
@@ -1731,6 +1736,7 @@ export class Runtime {
               );
               return sandboxTask ? [sandboxTask] : [];
             })(),
+            ...(recall?.tools ?? []),
           ],
           hooks: [
             hook(GenerationTask, {

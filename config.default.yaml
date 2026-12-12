@@ -243,6 +243,11 @@ whatsapp_agent:
 skills:
   always: []
 
+# Read-only lookup of earlier messages in this conversation, even after
+# compaction. Restart after changing this block.
+transcript_recall:
+  enabled: true
+
 # Long-term memory: local Markdown files under $DATA_DIR/memory (MEMORY.md,
 # PROFILE.md, daily notes, and the nightly consolidation and digest). No
 # embeddings and no external service. On by default; set enabled: false to turn
