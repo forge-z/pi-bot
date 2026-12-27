@@ -42,6 +42,7 @@ async function fixture(
     /** Written to $DATA_DIR/config.yaml before opening. */
     config?: string;
     catalog?: () => Promise<unknown[]>;
+    now?: () => number;
   } = {},
 ): Promise<Fixture> {
   const dir = await mkdtemp(join(tmpdir(), "pi-busy-budget-"));
@@ -59,6 +60,7 @@ async function fixture(
     models,
     // The budget config lives in $DATA_DIR/config.yaml, read through options.env.
     env: { DATA_DIR: dir },
+    now: options.now,
     gateway,
     initialize: (store) => configureTelegram(store, config, { id: 123 }),
   });
@@ -290,6 +292,7 @@ test("/queue with nothing busy behaves as a normal message", async () => {
 test("budget expiry injects the note once and refuses a non-job tool call", async () => {
   const barrier = new Deferred<void>();
   let catalogCalls = 0;
+  let now = Date.now();
   const seen: string[] = [];
   const toolCall = (id: string) =>
     fauxAssistantMessage(
@@ -312,6 +315,7 @@ test("budget expiry injects the note once and refuses a non-job tool call", asyn
     ],
     {
       config: "interactive_turn_budget_seconds: 1\n",
+      now: () => now,
       catalog: async () => {
         catalogCalls += 1;
         if (catalogCalls === 1) await barrier.promise;
@@ -329,9 +333,9 @@ test("budget expiry injects the note once and refuses a non-job tool call", asyn
       "telegram",
       "-100123",
     );
-    await until(() => f.app.isTurnBusy(convId));
-    // Let the 1-second budget run out while the first tool call is blocked.
-    await new Promise((r) => setTimeout(r, 1500));
+    await until(() => catalogCalls === 1);
+    // Advance the runtime clock while the first tool call is blocked.
+    now += 1_001;
     barrier.resolve();
     await waitIdle(f.app, convId);
 
@@ -363,6 +367,7 @@ test("budget expiry injects the note once and refuses a non-job tool call", asyn
 test("a cron run is not subject to the interactive budget", async () => {
   const barrier = new Deferred<void>();
   let catalogCalls = 0;
+  let now = Date.now();
   const seen: string[] = [];
   const toolCall = (id: string) =>
     fauxAssistantMessage(
@@ -383,6 +388,7 @@ test("a cron run is not subject to the interactive budget", async () => {
     ],
     {
       config: "interactive_turn_budget_seconds: 1\n",
+      now: () => now,
       catalog: async () => {
         catalogCalls += 1;
         if (catalogCalls === 1) await barrier.promise;
@@ -395,8 +401,8 @@ test("a cron run is not subject to the interactive budget", async () => {
     const convId = await f.app.telegramChats.ensure(owner);
     // A scheduled occurrence is admitted with source "task", like the cron runner does.
     void f.app.submit(convId, "task-run-1", "check the thing", "task");
-    await until(() => f.app.isTurnBusy(convId));
-    await new Promise((r) => setTimeout(r, 1500));
+    await until(() => catalogCalls === 1);
+    now += 1_001;
     barrier.resolve();
     await waitIdle(f.app, convId);
 
