@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
@@ -47,10 +47,31 @@ function cut(dir: string, submit: boolean) {
   });
 }
 
+// Both independent recovery scenarios start from the same real five-crash
+// fixture. Copy its persisted state before each run, so neither scenario can
+// influence the other. This retains the real crash/recovery transition.
+let seed: string;
+before(async () => {
+  seed = await mkdtemp(join(tmpdir(), "pi-parked-seed-"));
+  for (let cutIndex = 0; cutIndex < 5; cutIndex += 1)
+    await cut(seed, cutIndex === 0);
+});
+after(async () => {
+  if (seed) await rm(seed, { recursive: true, force: true });
+});
+
 async function parkedTopic(withMcp = false) {
   const dir = await mkdtemp(join(tmpdir(), "pi-parked-"));
-  for (let cutIndex = 0; cutIndex < 5; cutIndex += 1)
-    await cut(dir, cutIndex === 0);
+  await cp(seed, dir, { recursive: true, preserveTimestamps: true });
+  // Copying a directory can refresh its metadata; explicitly preserve the
+  // expired owner lease as the crashed child did.
+  const stale = new Date(Date.now() - 60_000);
+  try {
+    await utimes(join(dir, "owner.lock"), stale, stale);
+  } catch (error) {
+    // The lock library can remove its lock in the child exit hook.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   const models = createModels();
   const faux = fauxProvider();
   faux.setResponses([
