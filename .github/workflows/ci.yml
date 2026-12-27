@@ -35,7 +35,7 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
-      - run: npm run build
+      # Tests load TypeScript sources directly; static/container check the build.
       - name: Offline mocked tests (no bot, API key, email or paid tools)
         run: node --import tsx --test --test-concurrency=4 $(node scripts/test-shard.mjs ${{ matrix.shard }} 2)
 
